@@ -2,15 +2,42 @@ import { useEffect, useState } from 'react';
 import { Gift, Users, Clock, Zap, Trophy, ExternalLink } from 'lucide-react';
 import { GiveawayItem } from '../types/steamdrop';
 import { apiRequest } from '../lib/api';
+import { loadGiveawaysFromFirestore } from '../lib/firebase';
 
 export function GiveawaysPage() {
   const [items, setItems] = useState<GiveawayItem[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest<{ giveaways: GiveawayItem[] }>('/api/giveaways')
-      .then((d) => setItems(d.giveaways))
-      .catch(() => {});
+    Promise.all([
+      apiRequest<{ giveaways: GiveawayItem[] }>('/api/giveaways').catch(() => ({ giveaways: [] as GiveawayItem[] })),
+      loadGiveawaysFromFirestore().catch(() => []),
+    ]).then(([srv, cloud]) => {
+      const map = new Map<string, GiveawayItem>();
+      for (const g of srv.giveaways || []) {
+        map.set(g.id, g);
+      }
+      for (const cg of cloud) {
+        const prev = map.get(cg.id);
+        map.set(cg.id, {
+          id: cg.id,
+          title: cg.title,
+          description: cg.description || prev?.description || '',
+          prize: cg.prize,
+          status: cg.status === 'ended' ? 'ended' : 'active',
+          entriesCount: prev?.entriesCount ?? 0,
+          maxEntries: Number(cg.maxEntries) || prev?.maxEntries || 500,
+          enteredByMe: prev?.enteredByMe ?? false,
+          endsAt: cg.endsAt || prev?.endsAt || '',
+          taskLabel: cg.taskLabel || prev?.taskLabel || '',
+          taskUrl: cg.taskUrl || prev?.taskUrl || 'https://t.me/omarr_rr1',
+          requiresCode: prev?.requiresCode ?? false,
+          winner: cg.winner ?? prev?.winner ?? null,
+          imageUrl: cg.imageUrl || prev?.imageUrl || '',
+        });
+      }
+      setItems(Array.from(map.values()));
+    });
   }, []);
 
   const handleEnter = async (id: string) => {

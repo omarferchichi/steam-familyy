@@ -28,6 +28,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { ReportModal } from '../components/ReportModal';
 import {
   checkCloudUnlockCredentials,
+  deleteCommentFromFirestore,
   deleteDropFromFirestore,
   isOwnerEmail,
   loadCommentsFromFirestore,
@@ -90,7 +91,8 @@ export function DropDetailPage({
 
     apiRequest<{ drop: DropItem; comments: DropComment[] }>(`/api/drops/${dropId}`)
       .then(async (data) => {
-        const [cloudComments, cloudLikes] = await Promise.all([
+        const [cloudDrop, cloudComments, cloudLikes] = await Promise.all([
+          loadDropByIdFromFirestore(dropId).catch(() => null),
           loadCommentsFromFirestore(dropId).catch(() => [] as DropComment[]),
           loadLikesFromFirestore(dropId).catch(() => ({ count: 0, likedByMe: false })),
         ]);
@@ -102,6 +104,20 @@ export function DropDetailPage({
 
         const mergedDrop: DropItem = {
           ...data.drop,
+          ...(cloudDrop
+            ? {
+                title: cloudDrop.title || data.drop.title,
+                description: cloudDrop.description || data.drop.description,
+                games: cloudDrop.games.length > 0 ? cloudDrop.games : data.drop.games,
+                gamesCount: cloudDrop.games.length > 0 ? cloudDrop.gamesCount : data.drop.gamesCount,
+                pointsCost: cloudDrop.pointsCost,
+                unlockRequirement: cloudDrop.unlockRequirement,
+                access: cloudDrop.access,
+                status: cloudDrop.status,
+                pinned: cloudDrop.pinned,
+                instructions: cloudDrop.instructions || data.drop.instructions,
+              }
+            : {}),
           likedByMe: data.drop.likedByMe || cloudLikes.likedByMe,
           likesCount: Math.max(data.drop.likesCount, cloudLikes.count),
           commentsCount: Math.max(data.drop.commentsCount, mergedComments.length),
@@ -206,7 +222,7 @@ export function DropDetailPage({
             }
           : prev
       );
-      void recordUnlockReceiptInFirestore(drop);
+      await recordUnlockReceiptInFirestore(drop);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not unlock.';
       if (/not enough points|insufficient/i.test(msg) && onOpenEarnPoints) {
@@ -278,7 +294,7 @@ export function DropDetailPage({
       );
       setDrop({ ...drop, likedByMe: data.liked, likesCount: data.likesCount });
       onUserUpdated(data.user);
-      void toggleLikeInFirestore(drop.id, data.liked);
+      await toggleLikeInFirestore(drop.id, data.liked);
     } catch {
       await toggleLikeInFirestore(drop.id, optimisticNext);
       setDrop((prev) =>
@@ -306,7 +322,7 @@ export function DropDetailPage({
       setDrop({ ...drop, commentsCount: drop.commentsCount + 1 });
       onUserUpdated(data.user);
       setCommentText('');
-      void saveCommentToFirestore(drop.id, data.comment.id, text, user.username);
+      await saveCommentToFirestore(drop.id, data.comment.id, text, user.username);
     } catch {
       const cid = `c-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       await saveCommentToFirestore(drop.id, cid, text, user.username);
@@ -363,14 +379,21 @@ export function DropDetailPage({
     if (!drop || !isOwnerAdmin) return;
     setAdminBusy(true);
     try {
-      const res = await apiRequest<{ drop: DropItem }>(`/api/admin/drops/${drop.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      await saveDropToFirestore(res.drop, true).catch(() => {});
-      setDrop((prev) => (prev ? { ...prev, ...res.drop } : res.drop));
-    } catch {}
-    finally {
+      let nextDrop: DropItem = { ...drop, ...(patch as Partial<DropItem>) };
+      try {
+        const res = await apiRequest<{ drop: DropItem }>(`/api/admin/drops/${drop.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+        nextDrop = { ...nextDrop, ...res.drop };
+      } catch {
+        // Drop may only exist in Firestore on a cold serverless instance
+      }
+      await saveDropToFirestore(nextDrop, true);
+      setDrop(nextDrop);
+    } catch {
+      // ignore non-fatal error
+    } finally {
       setAdminBusy(false);
     }
   };
@@ -385,7 +408,7 @@ export function DropDetailPage({
         apiRequest(`/api/drops/${drop.id}`, { method: 'DELETE' }).catch(() =>
           apiRequest(`/api/admin/drops/${drop.id}`, { method: 'DELETE' })
         ),
-        deleteDropFromFirestore(drop.id).catch(() => {}),
+        deleteDropFromFirestore(drop.id),
       ]);
       if (onDeleted) onDeleted();
       else onBack();
@@ -401,7 +424,10 @@ export function DropDetailPage({
   const handleAdminCommentDelete = async (commentId: string) => {
     if (!drop || !isOwnerAdmin) return;
     try {
-      await apiRequest(`/api/admin/comments/${commentId}`, { method: 'DELETE' });
+      await Promise.allSettled([
+        apiRequest(`/api/admin/comments/${commentId}`, { method: 'DELETE' }),
+        deleteCommentFromFirestore(drop.id, commentId),
+      ]);
       setComments((prev) => prev.filter((c) => c.id !== commentId));
       setDrop((prev) => (prev ? { ...prev, commentsCount: Math.max(0, prev.commentsCount - 1) } : prev));
     } catch {}

@@ -72,22 +72,42 @@ export function EditProfilePage({
     setError(null);
     setBusy(true);
     try {
-      const res = await apiRequest<{ user: AuthUser }>('/api/profile', {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      onUserUpdated(res.user);
+      let nextUser: AuthUser = {
+        ...user,
+        ...(typeof payload.username === 'string' ? { username: payload.username } : {}),
+        ...(typeof payload.displayName === 'string' ? { displayName: payload.displayName } : {}),
+        ...(typeof payload.avatarUrl === 'string' ? { avatarUrl: payload.avatarUrl } : {}),
+        ...(typeof payload.bio === 'string' ? { bio: payload.bio } : {}),
+        ...(typeof payload.nameColor === 'string' ? { nameColor: payload.nameColor } : {}),
+        ...(typeof payload.badge === 'string' ? { badge: payload.badge } : {}),
+      };
+      let serverOk = false;
+      try {
+        const res = await apiRequest<{ user: AuthUser }>('/api/profile', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        nextUser = res.user;
+        serverOk = true;
+      } catch {
+        // Fall through to direct Firestore persistence
+      }
+      let cloudOk = false;
       if (auth.currentUser) {
-        void syncProfileFieldsToFirestore(auth.currentUser.uid, {
-          username: typeof payload.username === 'string' ? res.user.username : undefined,
+        cloudOk = await syncProfileFieldsToFirestore(auth.currentUser.uid, {
+          username: typeof payload.username === 'string' ? nextUser.username : undefined,
           previousUsername: typeof payload.username === 'string' ? user.username : undefined,
-          displayName: typeof payload.displayName === 'string' ? res.user.displayName : undefined,
-          avatarUrl: typeof payload.avatarUrl === 'string' ? res.user.avatarUrl : undefined,
-          bio: typeof payload.bio === 'string' ? res.user.bio : undefined,
-          nameColor: typeof payload.nameColor === 'string' ? res.user.nameColor : undefined,
-          badge: typeof payload.badge === 'string' ? res.user.badge : undefined,
+          displayName: typeof payload.displayName === 'string' ? nextUser.displayName : undefined,
+          avatarUrl: typeof payload.avatarUrl === 'string' ? nextUser.avatarUrl : undefined,
+          bio: typeof payload.bio === 'string' ? nextUser.bio : undefined,
+          nameColor: typeof payload.nameColor === 'string' ? nextUser.nameColor : undefined,
+          badge: typeof payload.badge === 'string' ? nextUser.badge : undefined,
         });
       }
+      if (!serverOk && !cloudOk) {
+        throw new Error(lang === 'ar' ? 'تعذّر حفظ التعديلات. حاول مرة أخرى.' : 'Could not save changes. Please retry.');
+      }
+      onUserUpdated(nextUser);
       setNotice(successMsg);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Update failed.');
@@ -188,16 +208,28 @@ export function EditProfilePage({
     setSavingPic(true);
     try {
       const dataUrl = await resizeImageToDataUrl(file);
-      const res = await apiRequest<{ user: AuthUser }>('/api/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ avatarUrl: dataUrl }),
-      });
-      const nextAvatar = res.user.avatarUrl || dataUrl;
-      setAvatarUrl(nextAvatar);
-      onUserUpdated(res.user);
-      if (auth.currentUser) {
-        void syncProfileFieldsToFirestore(auth.currentUser.uid, { avatarUrl: nextAvatar });
+      let nextUser: AuthUser = { ...user, avatarUrl: dataUrl };
+      let serverOk = false;
+      try {
+        const res = await apiRequest<{ user: AuthUser }>('/api/profile', {
+          method: 'PATCH',
+          body: JSON.stringify({ avatarUrl: dataUrl }),
+        });
+        nextUser = res.user;
+        serverOk = true;
+      } catch {
+        // Fall through to direct Firestore persistence
       }
+      const nextAvatar = nextUser.avatarUrl || dataUrl;
+      let cloudOk = false;
+      if (auth.currentUser) {
+        cloudOk = await syncProfileFieldsToFirestore(auth.currentUser.uid, { avatarUrl: nextAvatar });
+      }
+      if (!serverOk && !cloudOk) {
+        throw new Error(lang === 'ar' ? 'تعذّر حفظ الصورة. حاول مرة أخرى.' : 'Could not save picture. Please retry.');
+      }
+      setAvatarUrl(nextAvatar);
+      onUserUpdated({ ...nextUser, avatarUrl: nextAvatar });
       setShowUrlInput(false);
       setNotice(
         lang === 'ar'

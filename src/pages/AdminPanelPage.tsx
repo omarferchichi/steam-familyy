@@ -39,8 +39,10 @@ import {
   deleteProductFromFirestore,
   saveGiveawayToFirestore,
   deleteGiveawayFromFirestore,
+  deleteUserFromFirestore,
   loadAllCloudCatalog,
   loadDropSecretsForAdmin,
+  loadUsersForAdminFromFirestore,
   restoreFullBackupToFirestore,
   syncUserStatsToFirestore,
   type CloudAppConfig,
@@ -296,15 +298,119 @@ export function AdminPanelPage({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<AdminOverview>('/api/admin/overview');
-      setData(res);
-      setAnnouncement(res.config.announcement || '');
-      setAnnouncementImageUrl(res.config.announcementImageUrl || '');
-      setTelegramHandle(res.config.telegramHandle || '@omarr_rr1');
-      setTelegramUrl(res.config.telegramUrl || 'https://t.me/omarr_rr1');
-      setDailyLimit(res.config.dailyFreeUnlockLimit || 5);
-      setReportThreshold(res.config.autoDisableReportThreshold || 3);
-      setMaintenanceMode(Boolean(res.config.maintenanceMode));
+      const [serverRes, cloud, cloudUsers] = await Promise.all([
+        apiRequest<AdminOverview>('/api/admin/overview').catch(() => null),
+        loadAllCloudCatalog().catch(() => null),
+        loadUsersForAdminFromFirestore().catch(() => []),
+      ]);
+
+      const mergedConfig: CloudAppConfig = {
+        dailyFreeUnlockLimit: cloud?.config?.dailyFreeUnlockLimit ?? serverRes?.config.dailyFreeUnlockLimit ?? 5,
+        autoDisableReportThreshold: cloud?.config?.autoDisableReportThreshold ?? serverRes?.config.autoDisableReportThreshold ?? 3,
+        telegramHandle: cloud?.config?.telegramHandle || serverRes?.config.telegramHandle || '@omarr_rr1',
+        telegramUrl: cloud?.config?.telegramUrl || serverRes?.config.telegramUrl || 'https://t.me/omarr_rr1',
+        announcement: cloud?.config?.announcement ?? serverRes?.config.announcement ?? '',
+        announcementImageUrl: cloud?.config?.announcementImageUrl ?? serverRes?.config.announcementImageUrl ?? '',
+        maintenanceMode: cloud?.config?.maintenanceMode ?? serverRes?.config.maintenanceMode ?? false,
+      };
+
+      const dropsMap = new Map<string, AdminDrop>();
+      for (const d of serverRes?.drops || []) dropsMap.set(d.id, d);
+      for (const cd of cloud?.drops || []) {
+        const prev = dropsMap.get(cd.id);
+        dropsMap.set(cd.id, {
+          ...(prev || cd),
+          ...cd,
+          views: prev?.views ?? cd.views ?? 0,
+          likesCount: Math.max(prev?.likesCount ?? 0, cd.likesCount ?? 0),
+          commentsCount: Math.max(prev?.commentsCount ?? 0, cd.commentsCount ?? 0),
+          reportsCount: prev?.reportsCount ?? cd.reportsCount ?? 0,
+          status: cd.status === 'disabled' ? 'disabled' : 'active',
+          pinned: Boolean(cd.pinned),
+        });
+      }
+      const mergedDrops = Array.from(dropsMap.values()).sort(
+        (a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt)
+      );
+
+      const prodMap = new Map<string, CloudStoreProduct>();
+      for (const p of serverRes?.products || []) prodMap.set(p.id, p);
+      for (const cp of cloud?.products || []) prodMap.set(cp.id, cp);
+      const mergedProducts = Array.from(prodMap.values());
+
+      const gwMap = new Map<string, AdminGiveaway>();
+      for (const g of serverRes?.giveaways || []) gwMap.set(g.id, g);
+      for (const cg of cloud?.giveaways || []) {
+        const prev = gwMap.get(cg.id);
+        gwMap.set(cg.id, {
+          ...prev,
+          ...cg,
+          entriesCount: prev?.entriesCount ?? 0,
+        });
+      }
+      const mergedGiveaways = Array.from(gwMap.values());
+
+      const userMap = new Map<string, AdminUserRow>();
+      for (const u of serverRes?.users || []) userMap.set(u.id, u);
+      for (const cu of cloudUsers) {
+        const prev = userMap.get(cu.id);
+        if (!prev) {
+          userMap.set(cu.id, {
+            id: cu.id,
+            email: cu.email,
+            username: cu.username,
+            displayName: cu.displayName,
+            plan: cu.plan,
+            role: cu.role,
+            xp: cu.xp,
+            level: cu.level,
+            points: cu.points,
+            disabled: cu.disabled,
+            createdAt: cu.createdAt,
+          });
+        } else {
+          const planRank: Record<'free' | 'premium' | 'pro', number> = { free: 0, premium: 1, pro: 2 };
+          const bestXp = Math.max(prev.xp || 1, cu.xp || 1);
+          const bestLevel = Math.max(prev.level || 1, cu.level || 1, Math.floor(bestXp / 100) + 1);
+          userMap.set(cu.id, {
+            ...prev,
+            email: cu.email || prev.email,
+            username: cu.username || prev.username,
+            displayName: cu.displayName || prev.displayName,
+            plan: planRank[cu.plan] >= planRank[prev.plan] ? cu.plan : prev.plan,
+            xp: bestXp,
+            level: bestLevel,
+            points: Math.max(prev.points || 0, cu.points || 0),
+            disabled: cu.disabled,
+          });
+        }
+      }
+      const mergedUsers = Array.from(userMap.values()).sort((a, b) => b.xp - a.xp);
+
+      const merged: AdminOverview = {
+        config: mergedConfig,
+        drops: mergedDrops,
+        products: mergedProducts,
+        giveaways: mergedGiveaways,
+        users: mergedUsers,
+        stats: {
+          usersCount: mergedUsers.length,
+          dropsCount: mergedDrops.length,
+          activeDropsCount: mergedDrops.filter((d) => d.status === 'active').length,
+          productsCount: mergedProducts.length,
+          giveawaysCount: mergedGiveaways.length,
+          commentsCount: serverRes?.stats.commentsCount ?? 0,
+          codesCount: serverRes?.stats.codesCount ?? 0,
+        },
+      };
+      setData(merged);
+      setAnnouncement(mergedConfig.announcement || '');
+      setAnnouncementImageUrl(mergedConfig.announcementImageUrl || '');
+      setTelegramHandle(mergedConfig.telegramHandle || '@omarr_rr1');
+      setTelegramUrl(mergedConfig.telegramUrl || 'https://t.me/omarr_rr1');
+      setDailyLimit(mergedConfig.dailyFreeUnlockLimit || 5);
+      setReportThreshold(mergedConfig.autoDisableReportThreshold || 3);
+      setMaintenanceMode(Boolean(mergedConfig.maintenanceMode));
     } catch (err) {
       flash('err', err instanceof Error ? err.message : ar ? 'فشل تحميل بيانات الإدارة.' : 'Failed to load admin overview.');
     } finally {
@@ -356,13 +462,19 @@ export function AdminPanelPage({
         autoDisableReportThreshold: Math.max(1, Math.min(100, Number(reportThreshold) || 3)),
         maintenanceMode,
       };
-      const res = await apiRequest<{ config: CloudAppConfig }>('/api/admin/config', {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      await saveConfigToFirestore(res.config).catch(() => {});
-      onConfigUpdated(res.config);
-      flash('ok', ar ? 'تم حفظ الإعدادات في السيرفر والسحابة!' : 'Settings saved to server & cloud!');
+      let savedCfg = payload;
+      try {
+        const res = await apiRequest<{ config: CloudAppConfig }>('/api/admin/config', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        savedCfg = res.config;
+      } catch {
+        // Persist directly to Firestore even if server API fails
+      }
+      await saveConfigToFirestore(savedCfg);
+      onConfigUpdated(savedCfg);
+      flash('ok', ar ? 'تم حفظ الإعدادات في السحابة بنجاح!' : 'Settings saved to Cloud Firestore!');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : ar ? 'فشل الحفظ.' : 'Save failed.');
     } finally {
@@ -495,17 +607,25 @@ export function AdminPanelPage({
   const handleDropPatch = async (id: string, patch: Record<string, unknown>) => {
     setBusy(true);
     try {
-      const res = await apiRequest<{ drop: AdminDrop }>(`/api/admin/drops/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      await saveDropToFirestore(res.drop, true).catch(() => {});
+      const existing = data?.drops.find((d) => d.id === id);
+      let nextDrop: AdminDrop | null = existing ? ({ ...existing, ...(patch as Partial<AdminDrop>) } as AdminDrop) : null;
+      try {
+        const res = await apiRequest<{ drop: AdminDrop }>(`/api/admin/drops/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+        nextDrop = res.drop;
+      } catch {
+        // Drop may only exist in Firestore on a cold serverless instance
+      }
+      if (!nextDrop) throw new Error(ar ? 'لم يتم العثور على الحساب.' : 'Drop not found.');
+      await saveDropToFirestore(nextDrop, true);
       setData((prev) =>
-        prev ? { ...prev, drops: prev.drops.map((d) => (d.id === id ? res.drop : d)) } : prev
+        prev ? { ...prev, drops: prev.drops.map((d) => (d.id === id ? nextDrop! : d)) } : prev
       );
       setEditingDropId(null);
       onDropsChanged();
-      flash('ok', ar ? 'تم تحديث الحساب وحفظه.' : 'Drop updated & saved.');
+      flash('ok', ar ? 'تم تحديث الحساب وحفظه في السحابة.' : 'Drop updated & saved to cloud.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Update failed.');
     } finally {
@@ -516,8 +636,8 @@ export function AdminPanelPage({
   const handleDropDelete = async (id: string) => {
     setBusy(true);
     try {
-      await apiRequest(`/api/admin/drops/${id}`, { method: 'DELETE' });
-      await deleteDropFromFirestore(id).catch(() => {});
+      await apiRequest(`/api/admin/drops/${id}`, { method: 'DELETE' }).catch(() => {});
+      await deleteDropFromFirestore(id);
       setData((prev) =>
         prev
           ? {
@@ -529,7 +649,7 @@ export function AdminPanelPage({
       );
       setConfirmDeleteId(null);
       onDropsChanged();
-      flash('ok', ar ? 'تم حذف الحساب نهائياً.' : 'Drop deleted permanently.');
+      flash('ok', ar ? 'تم حذف الحساب نهائياً من السحابة.' : 'Drop deleted permanently from cloud.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Delete failed.');
     } finally {
@@ -541,13 +661,31 @@ export function AdminPanelPage({
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await apiRequest<{ product: CloudStoreProduct }>('/api/admin/products', {
-        method: 'POST',
-        body: JSON.stringify(newProd),
-      });
-      await saveProductToFirestore(res.product).catch(() => {});
+      let created: CloudStoreProduct = {
+        id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: newProd.title.trim(),
+        category: newProd.category.trim() || 'VIP',
+        pricePoints: Math.max(0, Number(newProd.pricePoints) || 0),
+        inStock: Number(newProd.stockCount) > 0,
+        stockCount: Math.max(0, Number(newProd.stockCount) || 0),
+        rating: 5,
+        gradient: 'from-teal-500/40 via-slate-800 to-indigo-900',
+        tag: newProd.tag.trim() || 'ITEM',
+        description: newProd.description.trim(),
+        imageUrl: newProd.imageUrl.trim(),
+      };
+      try {
+        const res = await apiRequest<{ product: CloudStoreProduct }>('/api/admin/products', {
+          method: 'POST',
+          body: JSON.stringify(newProd),
+        });
+        created = res.product;
+      } catch {
+        // Persist directly to Firestore
+      }
+      await saveProductToFirestore(created);
       setData((prev) =>
-        prev ? { ...prev, products: [res.product, ...prev.products] } : prev
+        prev ? { ...prev, products: [created, ...prev.products.filter((p) => p.id !== created.id)] } : prev
       );
       setNewProd({ title: '', category: 'VIP', pricePoints: 100, stockCount: 10, tag: 'HOT', description: '', imageUrl: '' });
       flash('ok', ar ? 'تمت إضافة المنتج وحفظه في السحابة.' : 'Product added & synced to cloud.');
@@ -561,16 +699,35 @@ export function AdminPanelPage({
   const handleSaveProduct = async (id: string) => {
     setBusy(true);
     try {
-      const res = await apiRequest<{ product: CloudStoreProduct }>(`/api/admin/products/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(prodDraft),
-      });
-      await saveProductToFirestore(res.product).catch(() => {});
+      const existing = data?.products.find((p) => p.id === id);
+      let updated: CloudStoreProduct = {
+        id,
+        category: existing?.category || 'Item',
+        rating: existing?.rating || 5,
+        gradient: existing?.gradient || 'from-teal-500/40 via-slate-800 to-indigo-900',
+        title: prodDraft.title.trim() || existing?.title || 'Product',
+        pricePoints: Math.max(0, Number(prodDraft.pricePoints) || 0),
+        stockCount: Math.max(0, Number(prodDraft.stockCount) || 0),
+        inStock: Number(prodDraft.stockCount) > 0,
+        tag: prodDraft.tag.trim() || existing?.tag || 'ITEM',
+        description: prodDraft.description.trim(),
+        imageUrl: prodDraft.imageUrl.trim(),
+      };
+      try {
+        const res = await apiRequest<{ product: CloudStoreProduct }>(`/api/admin/products/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(prodDraft),
+        });
+        updated = res.product;
+      } catch {
+        // Persist directly to Firestore
+      }
+      await saveProductToFirestore(updated);
       setData((prev) =>
-        prev ? { ...prev, products: prev.products.map((p) => (p.id === id ? res.product : p)) } : prev
+        prev ? { ...prev, products: prev.products.map((p) => (p.id === id ? updated : p)) } : prev
       );
       setEditingProdId(null);
-      flash('ok', ar ? 'تم تعديل المنتج.' : 'Product updated.');
+      flash('ok', ar ? 'تم تعديل المنتج وحفظه في السحابة.' : 'Product updated & saved to cloud.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Update failed.');
     } finally {
@@ -581,13 +738,13 @@ export function AdminPanelPage({
   const handleDeleteProduct = async (id: string) => {
     setBusy(true);
     try {
-      await apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' });
-      await deleteProductFromFirestore(id).catch(() => {});
+      await apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' }).catch(() => {});
+      await deleteProductFromFirestore(id);
       setData((prev) =>
         prev ? { ...prev, products: prev.products.filter((p) => p.id !== id) } : prev
       );
       setConfirmDeleteId(null);
-      flash('ok', ar ? 'تم حذف المنتج.' : 'Product deleted.');
+      flash('ok', ar ? 'تم حذف المنتج من السحابة.' : 'Product deleted from cloud.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Delete failed.');
     } finally {
@@ -599,13 +756,32 @@ export function AdminPanelPage({
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await apiRequest<{ giveaway: AdminGiveaway }>('/api/admin/giveaways', {
-        method: 'POST',
-        body: JSON.stringify(newGw),
-      });
-      await saveGiveawayToFirestore(res.giveaway).catch(() => {});
+      let created: AdminGiveaway = {
+        id: `gw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: newGw.title.trim(),
+        prize: newGw.prize.trim(),
+        status: 'active',
+        maxEntries: Math.max(1, Number(newGw.maxEntries) || 500),
+        endsAt: newGw.endsAt.trim(),
+        taskLabel: newGw.taskLabel.trim(),
+        taskUrl: newGw.taskUrl.trim() || 'https://t.me/omarr_rr1',
+        description: newGw.description.trim(),
+        imageUrl: newGw.imageUrl.trim(),
+        winner: null,
+        entriesCount: 0,
+      };
+      try {
+        const res = await apiRequest<{ giveaway: AdminGiveaway }>('/api/admin/giveaways', {
+          method: 'POST',
+          body: JSON.stringify(newGw),
+        });
+        created = res.giveaway;
+      } catch {
+        // Persist directly to Firestore
+      }
+      await saveGiveawayToFirestore(created);
       setData((prev) =>
-        prev ? { ...prev, giveaways: [res.giveaway, ...prev.giveaways] } : prev
+        prev ? { ...prev, giveaways: [created, ...prev.giveaways.filter((g) => g.id !== created.id)] } : prev
       );
       setNewGw({ title: '', prize: '', maxEntries: 500, endsAt: 'Dec 31, 2027', taskLabel: 'Join Telegram @omarr_rr1', taskUrl: 'https://t.me/omarr_rr1', description: '', imageUrl: '' });
       flash('ok', ar ? 'تم إنشاء السحب وحفظه في السحابة.' : 'Giveaway created & synced to cloud.');
@@ -619,16 +795,36 @@ export function AdminPanelPage({
   const handlePatchGiveaway = async (id: string, patch: Record<string, unknown>) => {
     setBusy(true);
     try {
-      const res = await apiRequest<{ giveaway: AdminGiveaway }>(`/api/admin/giveaways/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      await saveGiveawayToFirestore(res.giveaway).catch(() => {});
+      const existing = data?.giveaways.find((g) => g.id === id);
+      let updated: AdminGiveaway = {
+        id,
+        title: typeof patch.title === 'string' ? patch.title : existing?.title || 'Giveaway',
+        prize: typeof patch.prize === 'string' ? patch.prize : existing?.prize || 'Prize',
+        description: typeof patch.description === 'string' ? patch.description : existing?.description || '',
+        status: patch.status === 'ended' ? 'ended' : patch.status === 'active' ? 'active' : existing?.status || 'active',
+        maxEntries: typeof patch.maxEntries === 'number' ? patch.maxEntries : existing?.maxEntries || 500,
+        endsAt: typeof patch.endsAt === 'string' ? patch.endsAt : existing?.endsAt || '',
+        taskLabel: typeof patch.taskLabel === 'string' ? patch.taskLabel : existing?.taskLabel || '',
+        taskUrl: typeof patch.taskUrl === 'string' ? patch.taskUrl : existing?.taskUrl || 'https://t.me/omarr_rr1',
+        winner: patch.winner !== undefined ? (typeof patch.winner === 'string' ? patch.winner : null) : existing?.winner ?? null,
+        imageUrl: typeof patch.imageUrl === 'string' ? patch.imageUrl : existing?.imageUrl || '',
+        entriesCount: existing?.entriesCount ?? 0,
+      };
+      try {
+        const res = await apiRequest<{ giveaway: AdminGiveaway }>(`/api/admin/giveaways/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+        updated = res.giveaway;
+      } catch {
+        // Persist directly to Firestore
+      }
+      await saveGiveawayToFirestore(updated);
       setData((prev) =>
-        prev ? { ...prev, giveaways: prev.giveaways.map((g) => (g.id === id ? res.giveaway : g)) } : prev
+        prev ? { ...prev, giveaways: prev.giveaways.map((g) => (g.id === id ? updated : g)) } : prev
       );
       setEditingGwId(null);
-      flash('ok', ar ? 'تم تحديث السحب.' : 'Giveaway updated.');
+      flash('ok', ar ? 'تم تحديث السحب وحفظه في السحابة.' : 'Giveaway updated & saved to cloud.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Update failed.');
     } finally {
@@ -639,13 +835,13 @@ export function AdminPanelPage({
   const handleDeleteGiveaway = async (id: string) => {
     setBusy(true);
     try {
-      await apiRequest(`/api/admin/giveaways/${id}`, { method: 'DELETE' });
-      await deleteGiveawayFromFirestore(id).catch(() => {});
+      await apiRequest(`/api/admin/giveaways/${id}`, { method: 'DELETE' }).catch(() => {});
+      await deleteGiveawayFromFirestore(id);
       setData((prev) =>
         prev ? { ...prev, giveaways: prev.giveaways.filter((g) => g.id !== id) } : prev
       );
       setConfirmDeleteId(null);
-      flash('ok', ar ? 'تم حذف السحب.' : 'Giveaway deleted.');
+      flash('ok', ar ? 'تم حذف السحب من السحابة.' : 'Giveaway deleted from cloud.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Delete failed.');
     } finally {
@@ -657,17 +853,39 @@ export function AdminPanelPage({
     setBusy(true);
     try {
       const targetRow = data?.users.find((u) => u.id === id);
-      const res = await apiRequest<{ user: AuthUser }>(`/api/admin/users/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
+      let updatedPlan: 'free' | 'premium' | 'pro' =
+        patch.plan === 'pro' || patch.plan === 'premium' || patch.plan === 'free'
+          ? patch.plan
+          : targetRow?.plan || 'free';
+      let updatedPoints = typeof patch.points === 'number' ? Math.max(0, Math.floor(patch.points)) : targetRow?.points ?? 0;
+      let updatedXp = typeof patch.xp === 'number' ? Math.max(1, Math.floor(patch.xp)) : targetRow?.xp ?? 1;
+      let updatedLevel =
+        typeof patch.level === 'number'
+          ? Math.max(1, Math.floor(patch.level))
+          : Math.max(1, Math.floor(updatedXp / 100) + 1);
+      let updatedPlanUntil: string | null | undefined = undefined;
+      let serverUser: AuthUser | null = null;
+      try {
+        const res = await apiRequest<{ user: AuthUser }>(`/api/admin/users/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+        serverUser = res.user;
+        updatedPlan = res.user.plan;
+        updatedPoints = res.user.points;
+        updatedXp = res.user.xp;
+        updatedLevel = res.user.level;
+        updatedPlanUntil = res.user.planUntil;
+      } catch {
+        // Persist directly to Firestore even if server API fails
+      }
       const nextDisabled = Boolean(patch.disabled ?? targetRow?.disabled ?? false);
       const syncResult = await syncUserStatsToFirestore(id, {
-        xp: res.user.xp,
-        level: res.user.level,
-        points: res.user.points,
-        plan: res.user.plan,
-        planUntil: res.user.planUntil,
+        xp: updatedXp,
+        level: updatedLevel,
+        points: updatedPoints,
+        plan: updatedPlan,
+        ...(updatedPlanUntil !== undefined ? { planUntil: updatedPlanUntil } : {}),
         disabled: nextDisabled,
       });
       setData((prev) =>
@@ -678,10 +896,10 @@ export function AdminPanelPage({
                 u.id === id
                   ? {
                       ...u,
-                      plan: res.user.plan,
-                      points: res.user.points,
-                      xp: res.user.xp,
-                      level: res.user.level,
+                      plan: updatedPlan,
+                      points: updatedPoints,
+                      xp: updatedXp,
+                      level: updatedLevel,
                       disabled: nextDisabled,
                     }
                   : u
@@ -690,7 +908,15 @@ export function AdminPanelPage({
           : prev
       );
       if (id === user.id) {
-        onUserUpdated?.(res.user);
+        onUserUpdated?.(
+          serverUser || {
+            ...user,
+            plan: updatedPlan,
+            points: updatedPoints,
+            xp: updatedXp,
+            level: updatedLevel,
+          }
+        );
       }
       setEditingUserId(null);
       if (syncResult.userUpdated || syncResult.publicUpdated) {
@@ -713,7 +939,8 @@ export function AdminPanelPage({
   const handleDeleteUser = async (id: string) => {
     setBusy(true);
     try {
-      await apiRequest(`/api/admin/users/${id}`, { method: 'DELETE' });
+      await apiRequest(`/api/admin/users/${id}`, { method: 'DELETE' }).catch(() => {});
+      await deleteUserFromFirestore(id);
       setData((prev) =>
         prev ? { ...prev, users: prev.users.filter((u) => u.id !== id) } : prev
       );

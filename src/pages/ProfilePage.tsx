@@ -13,6 +13,7 @@ import {
 import { AuthUser, DropItem, Lang } from '../types/steamdrop';
 import { apiRequest } from '../lib/api';
 import {
+  loadDropsFromFirestore,
   loadFirestoreUserProfile,
   loadPublicProfileById,
   syncUserStatsToFirestore,
@@ -83,8 +84,18 @@ export function ProfilePage({
         apiRequest<ProfileStats>('/api/profile/stats').catch(() => null),
         loadFirestoreUserProfile(user.id).catch(() => null),
         loadPublicProfileById(user.id).catch(() => null),
-      ]).then(([serverStats, fsProfile, pubProfile]) => {
+        loadDropsFromFirestore(true).catch(() => [] as DropItem[]),
+      ]).then(([serverStats, fsProfile, pubProfile, cloudDrops]) => {
         if (!active) return;
+        const myCloudUploads = cloudDrops.filter((d) => d.publisherId === user.id);
+        const uploadsMap = new Map<string, DropItem>();
+        for (const u of serverStats?.uploads || []) uploadsMap.set(u.id, u);
+        for (const cd of myCloudUploads) {
+          if (!uploadsMap.has(cd.id)) uploadsMap.set(cd.id, cd);
+        }
+        const mergedUploads = Array.from(uploadsMap.values()).sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt)
+        );
         const mergedLevel = Math.max(
           1,
           user.level || 1,
@@ -107,6 +118,7 @@ export function ProfilePage({
         );
         const uploadsCount = Math.max(
           0,
+          mergedUploads.length,
           serverStats?.uploadsCount || 0,
           fsProfile?.uploadsCount || 0,
           pubProfile?.uploadsCount || 0
@@ -135,7 +147,7 @@ export function ProfilePage({
           uploadsCount,
           totalLikes,
           totalSales: serverStats?.totalSales || 0,
-          uploads: serverStats?.uploads || [],
+          uploads: mergedUploads,
         });
         // Only write upward counts; never overwrite cloud XP/level/points during a passive mount.
         if ((serverStats?.uploadsCount ?? 0) > 0 || (serverStats?.totalLikes ?? 0) > 0) {
@@ -156,8 +168,9 @@ export function ProfilePage({
           `/api/users/${encodeURIComponent(targetUserId)}/profile`
         ).catch((error) => ({ __error: error instanceof Error ? error.message : 'Profile not found.' })),
         loadPublicProfileById(targetUserId).catch(() => null),
+        loadDropsFromFirestore().catch(() => [] as DropItem[]),
       ])
-        .then(([serverRes, cloudPub]) => {
+        .then(([serverRes, cloudPub, cloudDrops]) => {
           if (!active) return;
           const serverOk = serverRes && !('__error' in serverRes);
           if (!serverOk && !cloudPub) {
@@ -165,6 +178,17 @@ export function ProfilePage({
             return;
           }
           const sp = serverOk ? serverRes.profile : null;
+          const targetCloudUploads = cloudDrops.filter((d) => d.publisherId === targetUserId);
+          const uploadsMap = new Map<string, DropItem>();
+          if (serverOk) {
+            for (const u of serverRes.uploads || []) uploadsMap.set(u.id, u);
+          }
+          for (const cd of targetCloudUploads) {
+            if (!uploadsMap.has(cd.id)) uploadsMap.set(cd.id, cd);
+          }
+          const mergedUploads = Array.from(uploadsMap.values()).sort((a, b) =>
+            b.createdAt.localeCompare(a.createdAt)
+          );
           const mergedLevel = Math.max(1, sp?.level || 1, cloudPub?.level || 1);
           const mergedXp = Math.max(
             1,
@@ -197,10 +221,15 @@ export function ProfilePage({
             createdAt: sp?.createdAt || cloudPub?.createdAt || new Date().toISOString(),
           });
           setStats({
-            uploadsCount: Math.max(0, (serverOk ? serverRes.uploadsCount : 0) || 0, cloudPub?.uploadsCount || 0),
+            uploadsCount: Math.max(
+              0,
+              mergedUploads.length,
+              (serverOk ? serverRes.uploadsCount : 0) || 0,
+              cloudPub?.uploadsCount || 0
+            ),
             totalLikes: Math.max(0, (serverOk ? serverRes.totalLikes : 0) || 0, cloudPub?.totalLikes || 0),
             totalSales: serverOk ? serverRes.totalSales : 0,
-            uploads: serverOk ? serverRes.uploads : [],
+            uploads: mergedUploads,
           });
         })
         .finally(() => {

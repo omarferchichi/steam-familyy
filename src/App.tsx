@@ -4,6 +4,7 @@ import { AppPage, AuthUser, DropItem, Lang } from './types/steamdrop';
 import { apiRequest, setAuthToken, UNAUTHORIZED_EVENT } from './lib/api';
 import {
   auth,
+  ensureUserDocsExistInFirestore,
   isOwnerEmail,
   loadAllCloudCatalog,
   loadConfigFromFirestore,
@@ -148,8 +149,35 @@ export default function App() {
       ]);
 
       const serverDrops = Array.isArray(serverData.drops) ? serverData.drops : [];
-      const seenIds = new Set(serverDrops.map((d) => d.id));
+      const cloudById = new Map(cloudDrops.map((d) => [d.id, d]));
+      const seenIds = new Set<string>();
       const qLower = q.trim().toLowerCase();
+
+      const mergedServer = serverDrops
+        .map((sd) => {
+          seenIds.add(sd.id);
+          const cd = cloudById.get(sd.id);
+          if (!cd) return sd;
+          return {
+            ...sd,
+            title: cd.title || sd.title,
+            description: cd.description || sd.description,
+            games: cd.games.length > 0 ? cd.games : sd.games,
+            gamesCount: cd.games.length > 0 ? cd.gamesCount : sd.gamesCount,
+            pointsCost: cd.pointsCost,
+            unlockRequirement: cd.unlockRequirement,
+            access: cd.access,
+            status: cd.status,
+            pinned: cd.pinned,
+            instructions: cd.instructions || sd.instructions,
+            publisherDisplayName: sd.publisherDisplayName || cd.publisherDisplayName,
+            publisherAvatarUrl: sd.publisherAvatarUrl || cd.publisherAvatarUrl,
+            publisherColor: sd.publisherColor && sd.publisherColor !== '#E2E8F0' ? sd.publisherColor : cd.publisherColor,
+            publisherBadge: sd.publisherBadge || cd.publisherBadge,
+            publisherLevel: Math.max(sd.publisherLevel || 1, cd.publisherLevel || 1),
+          };
+        })
+        .filter((d) => d.status === 'active');
 
       const filteredCloud = cloudDrops.filter((d) => {
         if (seenIds.has(d.id) || d.status !== 'active') return false;
@@ -169,7 +197,7 @@ export default function App() {
         return true;
       });
 
-      const merged = [...serverDrops, ...filteredCloud].sort(
+      const merged = [...mergedServer, ...filteredCloud].sort(
         (a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt)
       );
       setDrops(merged);
@@ -182,10 +210,17 @@ export default function App() {
 
   const syncFirebaseUser = useCallback(async (fbUser: FirebaseUser) => {
     const idToken = await fbUser.getIdToken(true);
-    const [fsProfile, pubProfile] = await Promise.all([
+    let [fsProfile, pubProfile] = await Promise.all([
       loadFirestoreUserProfile(fbUser.uid).catch(() => null),
       loadPublicProfileById(fbUser.uid).catch(() => null),
     ]);
+    if (!fsProfile) {
+      await ensureUserDocsExistInFirestore(fbUser).catch(() => {});
+      [fsProfile, pubProfile] = await Promise.all([
+        loadFirestoreUserProfile(fbUser.uid).catch(() => null),
+        loadPublicProfileById(fbUser.uid).catch(() => null),
+      ]);
+    }
     let pendingRefCode = '';
     try {
       pendingRefCode = (window.localStorage.getItem('sd_ref_code') || '').trim();
@@ -224,17 +259,17 @@ export default function App() {
       } catch {
         // ignore storage errors
       }
-      void recordReferralInFirestore({
+      await recordReferralInFirestore({
         inviterUid: d.referralReward.inviterUid,
         inviteeUid: d.user.id,
         referralCode: d.referralReward.referralCode,
         inviteeName: d.user.displayName || d.user.username,
-      });
-      void syncUserStatsToFirestore(d.user.id, {
+      }).catch(() => {});
+      await syncUserStatsToFirestore(d.user.id, {
         xp: d.user.xp,
         level: d.user.level,
         points: d.user.points,
-      });
+      }).catch(() => {});
       setEarnNotice(
         lang === 'ar'
           ? `مبروك! ربحت +${d.referralReward.ptsEarned} نقطة و +${d.referralReward.xpEarned} XP من دعوة ${d.referralReward.inviterName}!`
@@ -288,7 +323,38 @@ export default function App() {
     setUser(mergedUser);
     setUnreadNotifs(d.unreadNotifs ?? 0);
     setUnreadMsgs(d.unreadMsgs ?? 0);
-  }, [lang]);
+
+    // Keep server cache aligned with Firestore automatically for owner/admin sessions
+    if (isOwnerEmail(fbUser.email)) {
+      void (async () => {
+        try {
+          const cloud = await loadAllCloudCatalog();
+          const secrets =
+            cloud.drops.length > 0
+              ? await loadDropSecretsForAdmin(cloud.drops.map((item) => item.id)).catch(() => [])
+              : [];
+          if (
+            cloud.config ||
+            cloud.products.length > 0 ||
+            cloud.giveaways.length > 0 ||
+            cloud.drops.length > 0 ||
+            cloud.publicProfiles.length > 0
+          ) {
+            await apiRequest('/api/admin/sync-from-cloud', {
+              method: 'POST',
+              body: JSON.stringify({ ...cloud, secrets }),
+            });
+            if (cloud.config) {
+              setSiteConfig((prev) => ({ ...prev, ...cloud.config }));
+            }
+            void loadDrops();
+          }
+        } catch {
+          // Non-fatal background sync
+        }
+      })();
+    }
+  }, [lang, loadDrops]);
 
   const handleUserUpdated = useCallback((updated: AuthUser) => {
     setUser(updated);

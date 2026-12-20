@@ -885,12 +885,26 @@ function sanitizeImageUrl(raw) {
 var cachedFirebaseConfig = null;
 function getFirebaseAppletConfig() {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
-  try {
-    const raw = fs3.readFileSync(path3.resolve(process.cwd(), "firebase-applet-config.json"), "utf8");
-    cachedFirebaseConfig = JSON.parse(raw);
-  } catch {
-    cachedFirebaseConfig = {};
+  const candidates = [
+    path3.resolve(process.cwd(), "firebase-applet-config.json"),
+    path3.resolve(process.cwd(), "..", "firebase-applet-config.json"),
+    path3.resolve(path3.dirname(new URL(import.meta.url).pathname), "..", "firebase-applet-config.json")
+  ];
+  for (const candidate of candidates) {
+    try {
+      const raw = fs3.readFileSync(candidate, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed.projectId) {
+        cachedFirebaseConfig = parsed;
+        return cachedFirebaseConfig;
+      }
+    } catch {
+    }
   }
+  cachedFirebaseConfig = {
+    projectId: process.env.FIREBASE_PROJECT_ID || "fifth-aquifer-7k4jk",
+    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || "ai-studio-steamdrop-86d6af9b-3553-41eb-8e33-79591201471a"
+  };
   return cachedFirebaseConfig;
 }
 function fsStr(fields, key) {
@@ -2533,20 +2547,25 @@ ${urls.map(
     if (Array.isArray(req.body?.products) && req.body.products.length > 0) {
       for (const p of req.body.products) {
         if (!p || typeof p.id !== "string" || typeof p.title !== "string") continue;
-        if (!db.products.some((x) => x.id === p.id)) {
-          db.products.push({
-            id: p.id,
-            title: String(p.title).slice(0, 100),
-            category: String(p.category || "Item").slice(0, 60),
-            pricePoints: Math.max(0, Math.floor(Number(p.pricePoints) || 0)),
-            inStock: Boolean(p.inStock),
-            stockCount: Math.max(0, Math.floor(Number(p.stockCount) || 0)),
-            rating: Number(p.rating) || 5,
-            gradient: String(p.gradient || "from-teal-500/40 via-slate-800 to-indigo-900").slice(0, 120),
-            tag: String(p.tag || "ITEM").slice(0, 16),
-            description: String(p.description || "").slice(0, 500),
-            imageUrl: sanitizeImageUrl(p.imageUrl)
-          });
+        const existingProd = db.products.find((x) => x.id === p.id);
+        const normalized = {
+          id: p.id,
+          title: String(p.title).slice(0, 100),
+          category: String(p.category || "Item").slice(0, 60),
+          pricePoints: Math.max(0, Math.floor(Number(p.pricePoints) || 0)),
+          inStock: Boolean(p.inStock),
+          stockCount: Math.max(0, Math.floor(Number(p.stockCount) || 0)),
+          rating: Number(p.rating) || 5,
+          gradient: String(p.gradient || "from-teal-500/40 via-slate-800 to-indigo-900").slice(0, 120),
+          tag: String(p.tag || "ITEM").slice(0, 16),
+          description: String(p.description || "").slice(0, 500),
+          imageUrl: sanitizeImageUrl(p.imageUrl)
+        };
+        if (!existingProd) {
+          db.products.push(normalized);
+          changed = true;
+        } else {
+          Object.assign(existingProd, normalized);
           changed = true;
         }
       }
@@ -2554,23 +2573,30 @@ ${urls.map(
     if (Array.isArray(req.body?.giveaways) && req.body.giveaways.length > 0) {
       for (const g of req.body.giveaways) {
         if (!g || typeof g.id !== "string" || typeof g.title !== "string") continue;
-        if (!db.giveaways.some((x) => x.id === g.id)) {
+        const existingGw = db.giveaways.find((x) => x.id === g.id);
+        const normalizedGw = {
+          title: String(g.title).slice(0, 120),
+          description: String(g.description || "").slice(0, 800),
+          prize: String(g.prize || "").slice(0, 80),
+          status: g.status === "ended" ? "ended" : "active",
+          maxEntries: Math.max(1, Math.floor(Number(g.maxEntries) || 500)),
+          endsAt: String(g.endsAt || "").slice(0, 60),
+          taskLabel: String(g.taskLabel || "").slice(0, 180),
+          taskUrl: String(g.taskUrl || "https://t.me/omarr_rr1").slice(0, 300),
+          winner: typeof g.winner === "string" && g.winner.trim() ? g.winner.slice(0, 60) : null,
+          imageUrl: sanitizeImageUrl(g.imageUrl)
+        };
+        if (!existingGw) {
           db.giveaways.push({
             id: g.id,
-            title: String(g.title).slice(0, 120),
-            description: String(g.description || "").slice(0, 800),
-            prize: String(g.prize || "").slice(0, 80),
-            status: g.status === "ended" ? "ended" : "active",
-            maxEntries: Math.max(1, Math.floor(Number(g.maxEntries) || 500)),
+            ...normalizedGw,
             entries: [],
-            endsAt: String(g.endsAt || "").slice(0, 60),
-            taskLabel: String(g.taskLabel || "").slice(0, 180),
-            taskUrl: String(g.taskUrl || "https://t.me/omarr_rr1").slice(0, 300),
             secretCodeHash: null,
-            requiresCode: false,
-            winner: typeof g.winner === "string" ? g.winner.slice(0, 60) : null,
-            imageUrl: sanitizeImageUrl(g.imageUrl)
+            requiresCode: false
           });
+          changed = true;
+        } else {
+          Object.assign(existingGw, normalizedGw);
           changed = true;
         }
       }
@@ -2620,16 +2646,24 @@ ${urls.map(
             existingUser.plan = pPlan;
             changed = true;
           }
-          if (!existingUser.displayName && typeof p.displayName === "string" && p.displayName) {
+          if (typeof p.displayName === "string" && p.displayName && !existingUser.displayName) {
             existingUser.displayName = p.displayName.slice(0, 32);
             changed = true;
           }
-          if (!existingUser.avatarUrl && typeof p.avatarUrl === "string" && p.avatarUrl) {
+          if (typeof p.avatarUrl === "string" && p.avatarUrl && !existingUser.avatarUrl) {
             existingUser.avatarUrl = sanitizeImageUrl(p.avatarUrl);
             changed = true;
           }
-          if (!existingUser.bio && typeof p.bio === "string" && p.bio) {
+          if (typeof p.bio === "string" && p.bio && !existingUser.bio) {
             existingUser.bio = p.bio.slice(0, 240);
+            changed = true;
+          }
+          if (typeof p.nameColor === "string" && p.nameColor && p.nameColor !== "#E2E8F0" && existingUser.nameColor === "#E2E8F0") {
+            existingUser.nameColor = p.nameColor.slice(0, 32);
+            changed = true;
+          }
+          if (typeof p.badge === "string" && p.badge && !existingUser.badge) {
+            existingUser.badge = p.badge.slice(0, 24);
             changed = true;
           }
         }
@@ -2651,45 +2685,59 @@ ${urls.map(
       for (const d of req.body.drops) {
         if (!d || typeof d.id !== "string" || typeof d.title !== "string") continue;
         const sec = secretMap.get(d.id);
-        if (!sec && req.body?.allowWithoutSecrets !== true) continue;
-        if (!db.drops.some((x) => x.id === d.id)) {
-          const games = Array.isArray(d.games) ? d.games.map((g) => String(g).slice(0, 80)).filter(Boolean).slice(0, 40) : [];
-          const unlockReq = d.unlockRequirement === "like" || d.unlockRequirement === "comment" || d.unlockRequirement === "vip" ? d.unlockRequirement : "login";
-          db.drops.push({
-            id: d.id.slice(0, 128),
-            title: String(d.title).slice(0, 100),
-            description: String(d.description || "Steam account listing").slice(0, 2e3),
-            games,
-            pointsCost: Math.max(0, Math.min(5e3, Math.floor(Number(d.pointsCost) || 0))),
-            unlockRequirement: unlockReq,
-            access: d.access === "vip" ? "vip" : "free",
-            status: d.status === "disabled" ? "disabled" : "active",
-            pinned: Boolean(d.pinned),
-            publisherId: String(d.publisherId || "").slice(0, 128),
-            publisherName: String(d.publisherName || "Member").slice(0, 32),
-            publisherLevel: Math.max(1, Math.floor(Number(d.publisherLevel) || 1)),
-            publisherRole: d.publisherRole === "admin" ? "admin" : d.publisherRole === "mod" ? "mod" : "user",
-            publisherColor: String(d.publisherColor || "#E2E8F0").slice(0, 32),
-            publisherBadge: String(d.publisherBadge || "").slice(0, 24),
-            publisherJoinedAt: typeof d.publisherJoinedAt === "string" ? d.publisherJoinedAt : (/* @__PURE__ */ new Date()).toISOString(),
-            views: 0,
-            likes: [],
-            reports: [],
-            unlockedBy: [],
-            steamVerified: Boolean(d.steamVerified),
-            steamId64: String(d.steamId64 || "").slice(0, 64),
-            steamPersonaName: String(d.steamPersonaName || "").slice(0, 64),
-            steamProfileUrl: String(d.steamProfileUrl || "").slice(0, 300),
-            steamAvatarUrl: sanitizeImageUrl(d.steamAvatarUrl),
-            steamPrivacy: d.steamVerified ? "public" : "login-only",
-            vacBanned: false,
-            steamUsername: sec?.steamUsername || "",
-            encryptedPassword: sec?.steamPassword ? encryptCredential(sec.steamPassword) : "",
-            instructions: sec?.instructions || String(d.instructions || "").slice(0, 600),
-            createdAt: typeof d.createdAt === "string" ? d.createdAt : (/* @__PURE__ */ new Date()).toISOString()
-          });
+        const existingDrop = db.drops.find((x) => x.id === d.id);
+        const games = Array.isArray(d.games) ? d.games.map((g) => String(g).slice(0, 80)).filter(Boolean).slice(0, 40) : [];
+        const unlockReq = d.unlockRequirement === "like" || d.unlockRequirement === "comment" || d.unlockRequirement === "vip" ? d.unlockRequirement : "login";
+        if (existingDrop) {
+          existingDrop.title = String(d.title).slice(0, 100);
+          existingDrop.description = String(d.description || existingDrop.description).slice(0, 2e3);
+          if (games.length > 0) existingDrop.games = games;
+          existingDrop.pointsCost = Math.max(0, Math.min(5e3, Math.floor(Number(d.pointsCost) || 0)));
+          existingDrop.unlockRequirement = unlockReq;
+          existingDrop.access = d.access === "vip" ? "vip" : "free";
+          existingDrop.status = d.status === "disabled" ? "disabled" : "active";
+          existingDrop.pinned = Boolean(d.pinned);
+          if (typeof d.instructions === "string") {
+            existingDrop.instructions = d.instructions.slice(0, 600);
+          }
           changed = true;
+          continue;
         }
+        if (!sec && req.body?.allowWithoutSecrets !== true) continue;
+        db.drops.push({
+          id: d.id.slice(0, 128),
+          title: String(d.title).slice(0, 100),
+          description: String(d.description || "Steam account listing").slice(0, 2e3),
+          games,
+          pointsCost: Math.max(0, Math.min(5e3, Math.floor(Number(d.pointsCost) || 0))),
+          unlockRequirement: unlockReq,
+          access: d.access === "vip" ? "vip" : "free",
+          status: d.status === "disabled" ? "disabled" : "active",
+          pinned: Boolean(d.pinned),
+          publisherId: String(d.publisherId || "").slice(0, 128),
+          publisherName: String(d.publisherName || "Member").slice(0, 32),
+          publisherLevel: Math.max(1, Math.floor(Number(d.publisherLevel) || 1)),
+          publisherRole: d.publisherRole === "admin" ? "admin" : d.publisherRole === "mod" ? "mod" : "user",
+          publisherColor: String(d.publisherColor || "#E2E8F0").slice(0, 32),
+          publisherBadge: String(d.publisherBadge || "").slice(0, 24),
+          publisherJoinedAt: typeof d.publisherJoinedAt === "string" ? d.publisherJoinedAt : (/* @__PURE__ */ new Date()).toISOString(),
+          views: 0,
+          likes: [],
+          reports: [],
+          unlockedBy: [],
+          steamVerified: Boolean(d.steamVerified),
+          steamId64: String(d.steamId64 || "").slice(0, 64),
+          steamPersonaName: String(d.steamPersonaName || "").slice(0, 64),
+          steamProfileUrl: String(d.steamProfileUrl || "").slice(0, 300),
+          steamAvatarUrl: sanitizeImageUrl(d.steamAvatarUrl),
+          steamPrivacy: d.steamVerified ? "public" : "login-only",
+          vacBanned: false,
+          steamUsername: sec?.steamUsername || "",
+          encryptedPassword: sec?.steamPassword ? encryptCredential(sec.steamPassword) : "",
+          instructions: sec?.instructions || String(d.instructions || "").slice(0, 600),
+          createdAt: typeof d.createdAt === "string" ? d.createdAt : (/* @__PURE__ */ new Date()).toISOString()
+        });
+        changed = true;
       }
     }
     for (const [dropId, sec] of secretMap.entries()) {

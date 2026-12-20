@@ -38,8 +38,10 @@ import {
   USERNAME_REGEX,
   createFirebaseUserRecords,
   ensureGoogleUserRecords,
+  ensureUserDocsExistInFirestore,
   isUsernameTakenInFirestore,
   loadFirestoreUserProfile,
+  loadPublicProfileById,
   mapFirebaseAuthError,
   recordReferralInFirestore,
   resolveEmailForIdentifier,
@@ -105,7 +107,17 @@ export function LoginPage({
 
   const syncWithBackend = async (fbUser: FirebaseUser, preferredUsername?: string) => {
     const idToken = await fbUser.getIdToken(true);
-    const fsProfile = await loadFirestoreUserProfile(fbUser.uid).catch(() => null);
+    let [fsProfile, pubProfile] = await Promise.all([
+      loadFirestoreUserProfile(fbUser.uid).catch(() => null),
+      loadPublicProfileById(fbUser.uid).catch(() => null),
+    ]);
+    if (!fsProfile) {
+      await ensureUserDocsExistInFirestore(fbUser, preferredUsername).catch(() => {});
+      [fsProfile, pubProfile] = await Promise.all([
+        loadFirestoreUserProfile(fbUser.uid).catch(() => null),
+        loadPublicProfileById(fbUser.uid).catch(() => null),
+      ]);
+    }
     const codeToSend = referralCode.trim();
     const synced = await apiRequest<{
       user: AuthUser;
@@ -122,12 +134,12 @@ export function LoginPage({
       headers: { Authorization: `Bearer ${idToken}` },
       body: JSON.stringify({
         idToken,
-        username: fsProfile?.username || preferredUsername || '',
-        displayName: fsProfile?.displayName || fbUser.displayName || '',
-        avatarUrl: fsProfile?.avatarUrl || fbUser.photoURL || '',
-        bio: fsProfile?.bio || '',
-        nameColor: fsProfile?.nameColor || '',
-        badge: fsProfile?.badge || '',
+        username: fsProfile?.username || pubProfile?.username || preferredUsername || '',
+        displayName: fsProfile?.displayName || pubProfile?.displayName || fbUser.displayName || '',
+        avatarUrl: fsProfile?.avatarUrl || pubProfile?.avatarUrl || fbUser.photoURL || '',
+        bio: fsProfile?.bio || pubProfile?.bio || '',
+        nameColor: fsProfile?.nameColor || pubProfile?.nameColor || '',
+        badge: fsProfile?.badge || pubProfile?.badge || '',
         ...(codeToSend ? { referralCode: codeToSend } : {}),
       }),
     });
@@ -137,20 +149,52 @@ export function LoginPage({
       } catch {
         // ignore storage errors
       }
-      void recordReferralInFirestore({
+      await recordReferralInFirestore({
         inviterUid: synced.referralReward.inviterUid,
         inviteeUid: synced.user.id,
         referralCode: synced.referralReward.referralCode,
         inviteeName: synced.user.displayName || synced.user.username,
-      });
-      void syncUserStatsToFirestore(synced.user.id, {
+      }).catch(() => {});
+      await syncUserStatsToFirestore(synced.user.id, {
         xp: synced.user.xp,
         level: synced.user.level,
         points: synced.user.points,
-      });
+      }).catch(() => {});
     }
+    const planRank: Record<'free' | 'premium' | 'pro', number> = { free: 0, premium: 1, pro: 2 };
+    const mergedLevel = Math.max(1, synced.user.level || 1, fsProfile?.level || 1, pubProfile?.level || 1);
+    const mergedXp = Math.max(
+      1,
+      synced.user.xp || 1,
+      fsProfile?.xp || 1,
+      pubProfile?.xp || 1,
+      mergedLevel > 1 ? (mergedLevel - 1) * 100 : 1
+    );
+    const mergedPoints = Math.max(0, synced.user.points || 0, fsProfile?.points || 0, pubProfile?.points || 0);
+    const bestPlan =
+      [synced.user.plan, fsProfile?.plan, pubProfile?.plan]
+        .filter((p): p is 'free' | 'premium' | 'pro' => p === 'free' || p === 'premium' || p === 'pro')
+        .sort((a, b) => planRank[b] - planRank[a])[0] || synced.user.plan;
+
+    const mergedUser: AuthUser = {
+      ...synced.user,
+      xp: mergedXp,
+      level: Math.max(mergedLevel, Math.floor(mergedXp / 100) + 1),
+      points: mergedPoints,
+      plan: bestPlan,
+      planUntil: synced.user.planUntil || fsProfile?.planUntil || null,
+      displayName: synced.user.displayName || fsProfile?.displayName || pubProfile?.displayName || '',
+      avatarUrl: synced.user.avatarUrl || fsProfile?.avatarUrl || pubProfile?.avatarUrl || '',
+      bio: synced.user.bio || fsProfile?.bio || pubProfile?.bio || '',
+      nameColor:
+        synced.user.nameColor && synced.user.nameColor !== '#E2E8F0'
+          ? synced.user.nameColor
+          : fsProfile?.nameColor || pubProfile?.nameColor || synced.user.nameColor,
+      badge: synced.user.badge || fsProfile?.badge || pubProfile?.badge || '',
+    };
+
     if (synced.token) setAuthToken(synced.token);
-    onAuthenticated(synced.user);
+    onAuthenticated(mergedUser);
   };
 
   const tryLegacyMigration = async (rawIdentifier: string, rawPassword: string) => {

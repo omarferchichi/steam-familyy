@@ -325,10 +325,10 @@ export async function syncProfileFieldsToFirestore(
     nameColor?: string;
     badge?: string;
   }
-): Promise<void> {
+): Promise<boolean> {
   const fbUser = auth.currentUser;
   if (!fbUser || fbUser.uid !== uid || !fbUser.emailVerified) {
-    return;
+    return false;
   }
   const userPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
   const publicPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -383,8 +383,38 @@ export async function syncProfileFieldsToFirestore(
   batch.update(doc(db, 'publicProfiles', uid), publicPatch);
   try {
     await batch.commit();
-  } catch {
-    // Non-fatal mirror sync if Firestore rejects an unchanged or restricted field
+    return true;
+  } catch (err) {
+    console.warn('Firestore profile mirror warning:', err);
+    return false;
+  }
+}
+
+export async function ensureUserDocsExistInFirestore(
+  fbUser: FirebaseUser,
+  preferredUsername?: string
+): Promise<boolean> {
+  if (!fbUser?.uid || !fbUser.email) return false;
+  try {
+    const existing = await getDoc(doc(db, 'users', fbUser.uid)).catch(() => null);
+    if (existing?.exists()) return true;
+    const rawPref = (preferredUsername || fbUser.displayName || fbUser.email.split('@')[0] || 'player')
+      .replace(/[^A-Za-z0-9._-]/g, '')
+      .slice(0, 18);
+    let candidate = rawPref.length >= 3 ? rawPref : `player_${fbUser.uid.slice(0, 4)}`;
+    const taken = await isUsernameTakenInFirestore(candidate).catch(() => false);
+    if (taken) {
+      const suffix = fbUser.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toLowerCase() || 'sd01';
+      candidate = `${candidate.slice(0, 19)}_${suffix}`;
+    }
+    await createFirebaseUserRecords(fbUser, candidate, {
+      displayName: (fbUser.displayName || '').trim().slice(0, 32),
+      avatarUrl: (fbUser.photoURL || '').trim().slice(0, 700000),
+    });
+    return true;
+  } catch (err) {
+    console.warn('ensureUserDocsExistInFirestore warning:', err);
+    return false;
   }
 }
 
@@ -1797,6 +1827,93 @@ export async function loadInviterReferralsFromFirestore(
     return [];
   }
 }
+export async function loadProductsFromFirestore(): Promise<CloudStoreProduct[]> {
+  if (!auth.currentUser) return [];
+  try {
+    const pSnap = await getDocs(query(collection(db, 'products'), limit(150)));
+    return pSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<CloudStoreProduct, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
 
+export async function loadGiveawaysFromFirestore(): Promise<CloudGiveaway[]> {
+  if (!auth.currentUser) return [];
+  try {
+    const gSnap = await getDocs(query(collection(db, 'giveaways'), limit(150)));
+    return gSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<CloudGiveaway, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
 
+export interface CloudAdminUserRow {
+  id: string;
+  email: string;
+  username: string;
+  displayName?: string;
+  plan: 'free' | 'premium' | 'pro';
+  planUntil?: string | null;
+  role: 'user' | 'mod' | 'admin';
+  xp: number;
+  level: number;
+  points: number;
+  disabled: boolean;
+  createdAt: string;
+}
 
+export async function loadUsersForAdminFromFirestore(): Promise<CloudAdminUserRow[]> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified || !isOwnerEmail(fbUser.email)) return [];
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(500)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const rawXp = Math.max(1, Math.floor(Number(data.xp) || 1));
+      const rawLevel = Math.max(1, Math.floor(Number(data.level) || Math.floor(rawXp / 100) + 1));
+      return {
+        id: d.id,
+        email: typeof data.email === 'string' ? data.email : '',
+        username: typeof data.username === 'string' ? data.username : 'Member',
+        displayName: typeof data.displayName === 'string' ? data.displayName : '',
+        plan: data.plan === 'pro' ? 'pro' : data.plan === 'premium' ? 'premium' : 'free',
+        planUntil: typeof data.planUntil === 'string' ? data.planUntil : null,
+        role: data.role === 'admin' ? 'admin' : data.role === 'mod' ? 'mod' : 'user',
+        xp: Math.max(rawXp, rawLevel > 1 ? (rawLevel - 1) * 100 : 1),
+        level: rawLevel,
+        points: Math.max(0, Math.floor(Number(data.points) || 0)),
+        disabled: Boolean(data.disabled),
+        createdAt: toIsoString(data.createdAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteCommentFromFirestore(dropId: string, commentId: string): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified || !isOwnerEmail(fbUser.email)) return;
+  if (!VALID_DOC_ID.test(dropId) || !VALID_DOC_ID.test(commentId)) return;
+  try {
+    await deleteDoc(doc(db, 'comments', dropId, 'items', commentId));
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function deleteUserFromFirestore(uid: string): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified || !isOwnerEmail(fbUser.email)) return;
+  if (!VALID_DOC_ID.test(uid)) return;
+  await Promise.allSettled([
+    deleteDoc(doc(db, 'users', uid)),
+    deleteDoc(doc(db, 'publicProfiles', uid)),
+  ]);
+}

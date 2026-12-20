@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Coins, Disc3, PlayCircle, Search, ShoppingBag, Star } from 'lucide-react';
 import { AuthUser, Lang, StoreProduct } from '../types/steamdrop';
 import { ApiError, apiRequest } from '../lib/api';
+import { loadProductsFromFirestore } from '../lib/firebase';
 
 interface StorePageProps {
   lang?: Lang;
@@ -18,9 +19,31 @@ export function StorePage({ lang = 'en', user, onUserUpdated, onOpenWheel }: Sto
   const [errNotice, setErrNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest<{ products: StoreProduct[] }>('/api/store')
-      .then((d) => setProducts(d.products))
-      .catch(() => {});
+    Promise.all([
+      apiRequest<{ products: StoreProduct[] }>('/api/store').catch(() => ({ products: [] as StoreProduct[] })),
+      loadProductsFromFirestore().catch(() => []),
+    ]).then(([srv, cloud]) => {
+      const map = new Map<string, StoreProduct>();
+      for (const p of srv.products || []) {
+        map.set(p.id, p);
+      }
+      for (const cp of cloud) {
+        map.set(cp.id, {
+          id: cp.id,
+          title: cp.title,
+          category: cp.category || 'Item',
+          pricePoints: Number(cp.pricePoints) || 0,
+          inStock: Boolean(cp.inStock),
+          stockCount: Number(cp.stockCount) || 0,
+          rating: Number(cp.rating) || 5,
+          gradient: cp.gradient || 'from-teal-500/40 via-slate-800 to-indigo-900',
+          tag: cp.tag || 'ITEM',
+          description: cp.description || '',
+          imageUrl: cp.imageUrl || '',
+        });
+      }
+      setProducts(Array.from(map.values()));
+    });
   }, []);
 
   const filtered = products.filter((p) => {
