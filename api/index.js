@@ -920,6 +920,12 @@ function fsNum(fields, key) {
   }
   return null;
 }
+function fsTimeMs(fields, fallbackIso) {
+  const raw = typeof fields.updatedAt?.timestampValue === "string" ? fields.updatedAt.timestampValue : fallbackIso;
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 async function fetchFirestoreDoc(collection, docId, idToken) {
   const cfg = getFirebaseAppletConfig();
   if (!cfg.projectId || !idToken || !/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) return null;
@@ -938,7 +944,11 @@ async function fetchFirestoreDoc(collection, docId, idToken) {
         return null;
       }
       const body = await res.json();
-      return body.fields ?? null;
+      if (!body.fields) return null;
+      return {
+        fields: body.fields,
+        updateTimeMs: fsTimeMs(body.fields, body.updateTime)
+      };
     } catch (err) {
       if (attempt === 0) continue;
       console.warn(`Firestore REST ${collection}/${docId} fetch failed:`, err instanceof Error ? err.message : "error");
@@ -947,52 +957,45 @@ async function fetchFirestoreDoc(collection, docId, idToken) {
   }
   return null;
 }
-var SERVER_PLAN_RANK = {
-  free: 0,
-  premium: 1,
-  pro: 2
-};
 async function fetchVerifiedFirestoreUser(uid, idToken) {
-  const [userFields, pubFields] = await Promise.all([
+  const [userDoc, pubDoc] = await Promise.all([
     fetchFirestoreDoc("users", uid, idToken),
     fetchFirestoreDoc("publicProfiles", uid, idToken)
   ]);
-  if (!userFields && !pubFields) return null;
+  if (!userDoc && !pubDoc) return null;
+  const userFields = userDoc?.fields ?? null;
+  const pubFields = pubDoc?.fields ?? null;
+  const userTime = userDoc?.updateTimeMs ?? 0;
+  const pubTime = pubDoc?.updateTimeMs ?? 0;
+  const primary = userFields && (!pubFields || userTime >= pubTime) ? userFields : pubFields;
+  const secondary = primary === userFields ? pubFields : userFields;
+  const updatedAtMs = Math.max(userTime, pubTime);
   const parsePlan = (f) => {
     const raw = f ? fsStr(f, "plan") : "";
     return raw === "pro" ? "pro" : raw === "premium" ? "premium" : "free";
   };
-  const uPlan = parsePlan(userFields);
-  const pPlan = parsePlan(pubFields);
-  const plan = SERVER_PLAN_RANK[uPlan] >= SERVER_PLAN_RANK[pPlan] ? uPlan : pPlan;
-  const uXp = userFields ? fsNum(userFields, "xp") : null;
-  const pXp = pubFields ? fsNum(pubFields, "xp") : null;
-  const uLevel = userFields ? fsNum(userFields, "level") : null;
-  const pLevel = pubFields ? fsNum(pubFields, "level") : null;
-  const maxLevel = Math.max(
+  const plan = primary ? parsePlan(primary) : secondary ? parsePlan(secondary) : "free";
+  const primaryXp = primary ? fsNum(primary, "xp") : null;
+  const secondaryXp = secondary ? fsNum(secondary, "xp") : null;
+  const rawXp = primaryXp !== null ? Math.floor(primaryXp) : secondaryXp !== null ? Math.floor(secondaryXp) : 1;
+  const primaryLevel = primary ? fsNum(primary, "level") : null;
+  const secondaryLevel = secondary ? fsNum(secondary, "level") : null;
+  const rawLevel = Math.max(
     1,
-    uLevel !== null ? Math.floor(uLevel) : 1,
-    pLevel !== null ? Math.floor(pLevel) : 1
+    primaryLevel !== null ? Math.floor(primaryLevel) : secondaryLevel !== null ? Math.floor(secondaryLevel) : 1
   );
-  const minXpForLevel = maxLevel > 1 ? (maxLevel - 1) * 100 : 1;
-  const resolvedXp = Math.max(
-    1,
-    uXp !== null ? Math.floor(uXp) : 1,
-    pXp !== null ? Math.floor(pXp) : 1,
-    minXpForLevel
-  );
-  const uPoints = userFields ? fsNum(userFields, "points") : null;
-  const pPoints = pubFields ? fsNum(pubFields, "points") : null;
-  const hasPoints = uPoints !== null || pPoints !== null;
+  const resolvedXp = Math.max(1, rawXp, rawLevel > 1 ? (rawLevel - 1) * 100 : 1);
+  const primaryPoints = primary ? fsNum(primary, "points") : null;
+  const secondaryPoints = secondary ? fsNum(secondary, "points") : null;
+  const hasPoints = primaryPoints !== null || secondaryPoints !== null;
   const resolvedPoints = Math.max(
     0,
-    uPoints !== null ? Math.floor(uPoints) : 0,
-    pPoints !== null ? Math.floor(pPoints) : 0
+    primaryPoints !== null ? Math.floor(primaryPoints) : secondaryPoints !== null ? Math.floor(secondaryPoints) : 0
   );
   const pickStr = (key) => {
-    const uv = userFields ? fsStr(userFields, key) : "";
-    if (uv) return uv;
-    return pubFields ? fsStr(pubFields, key) : "";
+    const pv = primary ? fsStr(primary, key) : "";
+    if (pv) return pv;
+    return secondary ? fsStr(secondary, key) : "";
   };
   return {
     username: pickStr("username") || void 0,
@@ -1004,8 +1007,55 @@ async function fetchVerifiedFirestoreUser(uid, idToken) {
     plan,
     planUntil: (userFields ? fsStr(userFields, "planUntil") : "") || null,
     xp: resolvedXp,
-    points: hasPoints ? resolvedPoints : void 0
+    points: hasPoints ? resolvedPoints : void 0,
+    updatedAtMs
   };
+}
+function applyVerifiedCloudProfile(user, cloudProfile, force = false) {
+  let changed = false;
+  const localTs = typeof user.statsUpdatedAt === "number" && Number.isFinite(user.statsUpdatedAt) ? user.statsUpdatedAt : 0;
+  const cloudIsAuthoritative = force || cloudProfile.updatedAtMs >= localTs || user.xp <= 1 && user.points === 0;
+  if (cloudIsAuthoritative) {
+    if (typeof cloudProfile.xp === "number" && cloudProfile.xp > 0 && cloudProfile.xp !== user.xp) {
+      user.xp = cloudProfile.xp;
+      changed = true;
+    }
+    if (typeof cloudProfile.points === "number" && cloudProfile.points >= 0 && cloudProfile.points !== user.points) {
+      user.points = cloudProfile.points;
+      changed = true;
+    }
+    if (cloudProfile.plan && cloudProfile.plan !== user.plan) {
+      user.plan = cloudProfile.plan;
+      user.planUntil = cloudProfile.planUntil ?? (cloudProfile.plan === "free" ? null : user.planUntil);
+      changed = true;
+    } else if (cloudProfile.planUntil !== void 0 && cloudProfile.planUntil !== user.planUntil) {
+      user.planUntil = cloudProfile.planUntil;
+      changed = true;
+    }
+    if (cloudProfile.updatedAtMs > localTs) {
+      user.statsUpdatedAt = cloudProfile.updatedAtMs;
+      changed = true;
+    }
+  }
+  return changed;
+}
+function extractFirebaseHeaderToken(req) {
+  const raw = req.headers["x-firebase-token"];
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  return "";
+}
+async function syncUserFromFirestoreIfPossible(user, req) {
+  const fbToken = extractFirebaseHeaderToken(req);
+  if (!fbToken) return false;
+  try {
+    const verified = await verifyFirebaseIdToken(fbToken);
+    if (!verified || verified.uid !== user.id) return false;
+    const cloudProfile = await fetchVerifiedFirestoreUser(verified.uid, fbToken);
+    if (!cloudProfile) return false;
+    return applyVerifiedCloudProfile(user, cloudProfile, false);
+  } catch {
+    return false;
+  }
 }
 function buildApp() {
   const app2 = express();
@@ -1156,24 +1206,8 @@ ${urls.map(
         user.email = verified.email;
         changed = true;
       }
-      if (cloudProfile) {
-        if (typeof cloudProfile.xp === "number" && cloudProfile.xp > 0) {
-          if (cloudProfile.xp >= user.xp || user.xp <= 1) {
-            user.xp = cloudProfile.xp;
-            changed = true;
-          }
-        }
-        if (typeof cloudProfile.points === "number" && cloudProfile.points >= 0) {
-          if (cloudProfile.points >= user.points || user.points === 0) {
-            user.points = cloudProfile.points;
-            changed = true;
-          }
-        }
-        if (cloudProfile.plan && SERVER_PLAN_RANK[cloudProfile.plan] > SERVER_PLAN_RANK[user.plan]) {
-          user.plan = cloudProfile.plan;
-          user.planUntil = cloudProfile.planUntil ?? user.planUntil;
-          changed = true;
-        }
+      if (cloudProfile && applyVerifiedCloudProfile(user, cloudProfile, false)) {
+        changed = true;
       }
       if (!user.displayName && requestedDisplayName) {
         user.displayName = requestedDisplayName;
@@ -1240,6 +1274,34 @@ ${urls.map(
       unreadMsgs,
       ...referralReward ? { referralReward } : {}
     });
+  });
+  app2.post("/api/auth/sync-stats", requireAuth, async (req, res) => {
+    const authUser = req.authUser;
+    const idToken = extractFirebaseHeaderToken(req) || String(req.body?.idToken || "").trim();
+    if (!idToken) {
+      res.status(400).json({ error: "Firebase token required." });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || verified.uid !== authUser.id) {
+      res.status(401).json({ error: "Invalid Firebase authentication token." });
+      return;
+    }
+    const db = getDb();
+    const user = db.users.find((u) => u.id === verified.uid);
+    if (!user) {
+      res.status(404).json({ error: "User not found." });
+      return;
+    }
+    const cloudProfile = await fetchVerifiedFirestoreUser(verified.uid, idToken);
+    if (cloudProfile && applyVerifiedCloudProfile(user, cloudProfile, false)) {
+      const nextLevel = levelFromXp(user.xp);
+      db.drops.forEach((d) => {
+        if (d.publisherId === user.id) d.publisherLevel = nextLevel;
+      });
+      saveDb(db);
+    }
+    res.json({ user: sanitizeUser(user) });
   });
   app2.post("/api/auth/register", (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
@@ -1595,6 +1657,7 @@ ${urls.map(
       res.status(404).json({ error: "User not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     const newDrop = {
       id: newId("drop"),
       title,
@@ -1630,6 +1693,7 @@ ${urls.map(
     };
     db.drops.unshift(newDrop);
     user.xp += 50;
+    user.statsUpdatedAt = Date.now();
     db.notifications.unshift({
       id: newId("n"),
       uid: user.id,
@@ -1644,7 +1708,7 @@ ${urls.map(
       user: sanitizeUser(user)
     });
   });
-  app2.post("/api/drops/:id/unlock", requireAuth, (req, res) => {
+  app2.post("/api/drops/:id/unlock", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const db = getDb();
     const drop = db.drops.find((d) => d.id === req.params.id && d.status === "active");
@@ -1653,6 +1717,7 @@ ${urls.map(
       res.status(404).json({ error: "Account listing not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     if (!drop.steamUsername || !drop.encryptedPassword) {
       res.status(409).json({
         error: "Steam credentials for this older listing were stored on a previous server container before cloud credential storage was enabled. Ask the publisher or admin to re-upload the account credentials."
@@ -1717,6 +1782,7 @@ ${urls.map(
       }
       drop.unlockedBy.push(user.id);
       user.xp += 15;
+      user.statsUpdatedAt = Date.now();
       saveDb(db);
     }
     res.json({
@@ -1726,7 +1792,7 @@ ${urls.map(
       user: sanitizeUser(user)
     });
   });
-  app2.post("/api/drops/:id/like", requireAuth, (req, res) => {
+  app2.post("/api/drops/:id/like", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const db = getDb();
     const drop = db.drops.find((d) => d.id === req.params.id && d.status === "active");
@@ -1735,6 +1801,7 @@ ${urls.map(
       res.status(404).json({ error: "Listing not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     const idx = drop.likes.indexOf(user.id);
     let liked = false;
     if (idx >= 0) {
@@ -1742,12 +1809,13 @@ ${urls.map(
     } else {
       drop.likes.push(user.id);
       user.xp += 5;
+      user.statsUpdatedAt = Date.now();
       liked = true;
     }
     saveDb(db);
     res.json({ liked, likesCount: drop.likes.length, user: sanitizeUser(user) });
   });
-  app2.post("/api/drops/:id/comments", requireAuth, (req, res) => {
+  app2.post("/api/drops/:id/comments", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const text = String(req.body?.text || "").trim();
     const parentId = req.body?.parentId ? String(req.body.parentId) : null;
@@ -1762,6 +1830,7 @@ ${urls.map(
       res.status(404).json({ error: "Listing not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     const comment = {
       id: newId("c"),
       dropId: drop.id,
@@ -1778,6 +1847,7 @@ ${urls.map(
     };
     db.comments.push(comment);
     user.xp += 10;
+    user.statsUpdatedAt = Date.now();
     saveDb(db);
     res.status(201).json({
       comment: { ...comment, likesCount: 0, likedByMe: false },
@@ -1933,7 +2003,7 @@ ${urls.map(
     const db = getDb();
     res.json({ products: db.products });
   });
-  app2.post("/api/store/:id/buy", requireAuth, (req, res) => {
+  app2.post("/api/store/:id/buy", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const db = getDb();
     const product = db.products.find((p) => p.id === req.params.id);
@@ -1942,6 +2012,7 @@ ${urls.map(
       res.status(404).json({ error: "Product not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     if (!product.inStock || product.stockCount <= 0) {
       res.status(400).json({ error: "This item is currently out of stock." });
       return;
@@ -1951,6 +2022,7 @@ ${urls.map(
       return;
     }
     user.points -= product.pricePoints;
+    user.statsUpdatedAt = Date.now();
     product.stockCount -= 1;
     if (product.stockCount === 0) product.inStock = false;
     db.notifications.unshift({
@@ -1965,7 +2037,7 @@ ${urls.map(
     res.json({ ok: true, user: sanitizeUser(user), product });
   });
   const redeemAttempts = /* @__PURE__ */ new Map();
-  app2.post("/api/redeem", requireAuth, (req, res) => {
+  app2.post("/api/redeem", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const now = Date.now();
     const recent = (redeemAttempts.get(authUser.id) || []).filter((t) => now - t < 10 * 6e4);
@@ -2012,12 +2084,16 @@ ${urls.map(
     entry.usedByName = user.username;
     let message = "";
     if (entry.rewardPlan === "points") {
+      await syncUserFromFirestoreIfPossible(user, req);
       user.points += entry.pointsBonus;
+      user.statsUpdatedAt = Date.now();
       message = `Redeemed +${entry.pointsBonus} pts!`;
     } else {
+      await syncUserFromFirestoreIfPossible(user, req);
       user.plan = entry.rewardPlan;
       user.planUntil = new Date(Date.now() + entry.durationDays * 864e5).toISOString();
       user.points += entry.pointsBonus;
+      user.statsUpdatedAt = Date.now();
       message = entry.pointsBonus > 0 ? `Activated ${entry.rewardPlan.toUpperCase()} plan (${entry.durationDays} days) + ${entry.pointsBonus} pts!` : `Activated ${entry.rewardPlan.toUpperCase()} plan (${entry.durationDays} days)!`;
       db.notifications.unshift({
         id: newId("n"),
@@ -2473,6 +2549,7 @@ ${urls.map(
     if (typeof req.body?.disabled === "boolean" && !isTargetOwner) {
       target.disabled = req.body.disabled;
     }
+    target.statsUpdatedAt = Date.now();
     const nextLevel = levelFromXp(target.xp);
     for (const d of db.drops) {
       if (d.publisherId === target.id) {
@@ -2634,15 +2711,15 @@ ${urls.map(
           });
           changed = true;
         } else {
-          if (pXp > existingUser.xp) {
+          if (pXp !== existingUser.xp && pXp > 1) {
             existingUser.xp = pXp;
             changed = true;
           }
-          if (pPoints > existingUser.points) {
+          if (pPoints !== existingUser.points) {
             existingUser.points = pPoints;
             changed = true;
           }
-          if (SERVER_PLAN_RANK[pPlan] > SERVER_PLAN_RANK[existingUser.plan]) {
+          if (pPlan !== existingUser.plan) {
             existingUser.plan = pPlan;
             changed = true;
           }
@@ -3002,7 +3079,7 @@ ${urls.map(
       importedComments
     });
   });
-  app2.post("/api/premium/buy-with-points", requireAuth, (req, res) => {
+  app2.post("/api/premium/buy-with-points", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const db = getDb();
     const user = db.users.find((u) => u.id === authUser.id);
@@ -3010,6 +3087,7 @@ ${urls.map(
       res.status(404).json({ error: "User not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     if (user.points < 499) {
       res.status(400).json({ error: "You need 499 pts to buy Premium, or pay directly via Telegram @omarr_rr1." });
       return;
@@ -3017,6 +3095,7 @@ ${urls.map(
     user.points -= 499;
     user.plan = "premium";
     user.planUntil = new Date(Date.now() + 30 * 864e5).toISOString();
+    user.statsUpdatedAt = Date.now();
     saveDb(db);
     res.json({ ok: true, user: sanitizeUser(user) });
   });
@@ -3147,7 +3226,7 @@ ${urls.map(
     saveDb(db);
     res.json({ sessionId: session.id, purpose });
   });
-  app2.post("/api/wheel/spin", requireAuth, (req, res) => {
+  app2.post("/api/wheel/spin", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const sessionId = String(req.body?.sessionId || "");
     const adGranted = req.body?.adGranted === true;
@@ -3161,6 +3240,7 @@ ${urls.map(
       res.status(404).json({ error: "User not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     syncDailyCounters(user);
     if ((user.spinsToday ?? 0) >= WHEEL_DAILY_LIMIT) {
       res.status(429).json({ error: `Daily limit reached (${WHEEL_DAILY_LIMIT}/${WHEEL_DAILY_LIMIT} spins).` });
@@ -3188,6 +3268,7 @@ ${urls.map(
     else prize = 4;
     user.points += prize;
     user.xp += 5;
+    user.statsUpdatedAt = Date.now();
     db.notifications.unshift({
       id: newId("n"),
       uid: user.id,
@@ -3205,7 +3286,7 @@ ${urls.map(
       user: sanitizeUser(user)
     });
   });
-  app2.post("/api/store/claim-ad-reward", requireAuth, (req, res) => {
+  app2.post("/api/store/claim-ad-reward", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const sessionId = String(req.body?.sessionId || "");
     const adGranted = req.body?.adGranted === true;
@@ -3219,6 +3300,7 @@ ${urls.map(
       res.status(404).json({ error: "User not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     syncDailyCounters(user);
     const session = db.adSessions.find(
       (s) => s.id === sessionId && s.uid === user.id && s.purpose === "store" && !s.consumed
@@ -3237,6 +3319,7 @@ ${urls.map(
     const rewardPts = 1;
     user.points += rewardPts;
     user.xp += 5;
+    user.statsUpdatedAt = Date.now();
     db.notifications.unshift({
       id: newId("n"),
       uid: user.id,
@@ -3363,7 +3446,7 @@ ${urls.map(
       user: sanitizeUser(user)
     });
   });
-  app2.post("/api/referrals/claim", requireAuth, (req, res) => {
+  app2.post("/api/referrals/claim", requireAuth, async (req, res) => {
     const authUser = req.authUser;
     const rawCode = String(req.body?.code || "").trim();
     if (!rawCode || rawCode.length < 3) {
@@ -3376,6 +3459,7 @@ ${urls.map(
       res.status(404).json({ error: "User not found." });
       return;
     }
+    await syncUserFromFirestoreIfPossible(user, req);
     if (user.referredBy) {
       res.status(409).json({ error: "You have already claimed a referral reward." });
       return;
@@ -3398,6 +3482,7 @@ ${urls.map(
       res.status(info.status).json({ error: info.msg });
       return;
     }
+    user.statsUpdatedAt = Date.now();
     saveDb(db);
     res.json({
       ok: true,

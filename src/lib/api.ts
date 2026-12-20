@@ -1,3 +1,5 @@
+import { auth } from './firebase';
+
 const BASE = '';
 const TOKEN_KEY = 'sd_auth_token';
 
@@ -52,6 +54,15 @@ export async function apiRequest<T>(
   };
   if (token && !headers.Authorization) {
     headers.Authorization = `Bearer ${token}`;
+  }
+  const fbUser = auth.currentUser;
+  if (fbUser && fbUser.emailVerified && !headers['X-Firebase-Token']) {
+    try {
+      const fbToken = await fbUser.getIdToken();
+      if (fbToken) headers['X-Firebase-Token'] = fbToken;
+    } catch {
+      // ignore token fetch error; server falls back to existing session
+    }
   }
 
   const res = await fetch(`${BASE}${path}`, {

@@ -23,6 +23,7 @@ import {
   where,
   limit,
   getDocFromServer,
+  onSnapshot,
   writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
@@ -946,7 +947,23 @@ export async function syncUserStatsToFirestore(
       await updateDoc(userRef, patchUser);
       userUpdated = true;
     } catch (error) {
-      console.error(`Firestore update failed for users/${uid}:`, error);
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+      if (code === 'not-found' && isSelf && fbUser.emailVerified) {
+        const created = await ensureUserDocsExistInFirestore(fbUser).catch(() => false);
+        if (created) {
+          try {
+            await updateDoc(userRef, patchUser);
+            userUpdated = true;
+          } catch (retryErr) {
+            console.error(`Firestore update retry failed for users/${uid}:`, retryErr);
+          }
+        }
+      } else {
+        console.error(`Firestore update failed for users/${uid}:`, error);
+      }
     }
   }
 
@@ -1917,3 +1934,43 @@ export async function deleteUserFromFirestore(uid: string): Promise<void> {
     deleteDoc(doc(db, 'publicProfiles', uid)),
   ]);
 }
+
+export function subscribeToUserProfile(
+  uid: string,
+  onUpdate: (profile: FirestoreUserProfile) => void
+): () => void {
+  if (!VALID_DOC_ID.test(uid)) return () => {};
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      onUpdate(snap.data() as FirestoreUserProfile);
+    },
+    (error) => {
+      console.warn('Firestore user listener warning:', error);
+    }
+  );
+}
+
+export function subscribeToAppConfig(onUpdate: (cfg: CloudAppConfig) => void): () => void {
+  return onSnapshot(
+    doc(db, 'config', 'app'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data() as Record<string, unknown>;
+      onUpdate({
+        dailyFreeUnlockLimit: Number(d.dailyFreeUnlockLimit) || 5,
+        autoDisableReportThreshold: Number(d.autoDisableReportThreshold) || 3,
+        telegramHandle: typeof d.telegramHandle === 'string' ? d.telegramHandle : '@omarr_rr1',
+        telegramUrl: typeof d.telegramUrl === 'string' ? d.telegramUrl : 'https://t.me/omarr_rr1',
+        announcement: typeof d.announcement === 'string' ? d.announcement : '',
+        announcementImageUrl: typeof d.announcementImageUrl === 'string' ? d.announcementImageUrl : '',
+        maintenanceMode: Boolean(d.maintenanceMode),
+      });
+    },
+    (error) => {
+      console.warn('Firestore config listener warning:', error);
+    }
+  );
+}
+

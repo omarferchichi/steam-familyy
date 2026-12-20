@@ -369,18 +369,17 @@ export function AdminPanelPage({
             createdAt: cu.createdAt,
           });
         } else {
-          const planRank: Record<'free' | 'premium' | 'pro', number> = { free: 0, premium: 1, pro: 2 };
-          const bestXp = Math.max(prev.xp || 1, cu.xp || 1);
-          const bestLevel = Math.max(prev.level || 1, cu.level || 1, Math.floor(bestXp / 100) + 1);
+          const cloudXp = Math.max(1, cu.xp || 1);
+          const cloudLevel = Math.max(1, cu.level || 1, Math.floor(cloudXp / 100) + 1);
           userMap.set(cu.id, {
             ...prev,
             email: cu.email || prev.email,
             username: cu.username || prev.username,
             displayName: cu.displayName || prev.displayName,
-            plan: planRank[cu.plan] >= planRank[prev.plan] ? cu.plan : prev.plan,
-            xp: bestXp,
-            level: bestLevel,
-            points: Math.max(prev.points || 0, cu.points || 0),
+            plan: cu.plan,
+            xp: cloudXp,
+            level: cloudLevel,
+            points: Math.max(0, Math.floor(cu.points || 0)),
             disabled: cu.disabled,
           });
         }
@@ -853,33 +852,48 @@ export function AdminPanelPage({
     setBusy(true);
     try {
       const targetRow = data?.users.find((u) => u.id === id);
-      let updatedPlan: 'free' | 'premium' | 'pro' =
+      const updatedPlan: 'free' | 'premium' | 'pro' =
         patch.plan === 'pro' || patch.plan === 'premium' || patch.plan === 'free'
           ? patch.plan
           : targetRow?.plan || 'free';
-      let updatedPoints = typeof patch.points === 'number' ? Math.max(0, Math.floor(patch.points)) : targetRow?.points ?? 0;
-      let updatedXp = typeof patch.xp === 'number' ? Math.max(1, Math.floor(patch.xp)) : targetRow?.xp ?? 1;
-      let updatedLevel =
+      const updatedPoints =
+        typeof patch.points === 'number'
+          ? Math.max(0, Math.floor(patch.points))
+          : targetRow?.points ?? 0;
+      const updatedXp =
+        typeof patch.xp === 'number'
+          ? Math.max(1, Math.floor(patch.xp))
+          : typeof patch.level === 'number'
+          ? Math.max(1, (Math.max(1, Math.floor(patch.level)) - 1) * 100)
+          : targetRow?.xp ?? 1;
+      const updatedLevel =
         typeof patch.level === 'number'
           ? Math.max(1, Math.floor(patch.level))
           : Math.max(1, Math.floor(updatedXp / 100) + 1);
-      let updatedPlanUntil: string | null | undefined = undefined;
+      const updatedPlanUntil: string | null | undefined =
+        patch.plan === 'free'
+          ? null
+          : patch.plan === 'premium' || patch.plan === 'pro'
+          ? new Date(Date.now() + 30 * 86400_000).toISOString()
+          : undefined;
+      const nextDisabled = Boolean(patch.disabled ?? targetRow?.disabled ?? false);
+
       let serverUser: AuthUser | null = null;
       try {
         const res = await apiRequest<{ user: AuthUser }>(`/api/admin/users/${id}`, {
           method: 'PATCH',
-          body: JSON.stringify(patch),
+          body: JSON.stringify({
+            plan: updatedPlan,
+            points: updatedPoints,
+            xp: updatedXp,
+            level: updatedLevel,
+            disabled: nextDisabled,
+          }),
         });
         serverUser = res.user;
-        updatedPlan = res.user.plan;
-        updatedPoints = res.user.points;
-        updatedXp = res.user.xp;
-        updatedLevel = res.user.level;
-        updatedPlanUntil = res.user.planUntil;
       } catch {
         // Persist directly to Firestore even if server API fails
       }
-      const nextDisabled = Boolean(patch.disabled ?? targetRow?.disabled ?? false);
       const syncResult = await syncUserStatsToFirestore(id, {
         xp: updatedXp,
         level: updatedLevel,

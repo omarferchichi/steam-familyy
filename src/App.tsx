@@ -13,6 +13,8 @@ import {
   loadFirestoreUserProfile,
   loadPublicProfileById,
   recordReferralInFirestore,
+  subscribeToAppConfig,
+  subscribeToUserProfile,
   syncUserStatsToFirestore,
   type CloudAppConfig,
 } from './lib/firebase';
@@ -276,46 +278,45 @@ export default function App() {
           : `Welcome Bonus! You earned +${d.referralReward.ptsEarned} pts & +${d.referralReward.xpEarned} XP from ${d.referralReward.inviterName}'s invite!`
       );
     }
-    const planRank: Record<'free' | 'premium' | 'pro', number> = { free: 0, premium: 1, pro: 2 };
-    const mergedLevel = Math.max(
-      1,
-      d.user.level || 1,
-      fsProfile?.level || 1,
-      pubProfile?.level || 1
-    );
-    const mergedXp = Math.max(
-      1,
-      d.user.xp || 1,
-      fsProfile?.xp || 1,
-      pubProfile?.xp || 1,
-      mergedLevel > 1 ? (mergedLevel - 1) * 100 : 1
-    );
-    const finalLevel = Math.max(mergedLevel, Math.floor(mergedXp / 100) + 1);
-    const mergedPoints = Math.max(
-      0,
-      d.user.points || 0,
-      fsProfile?.points || 0,
-      pubProfile?.points || 0
-    );
-    const bestPlan = [d.user.plan, fsProfile?.plan, pubProfile?.plan]
-      .filter((p): p is 'free' | 'premium' | 'pro' => p === 'free' || p === 'premium' || p === 'pro')
-      .sort((a, b) => planRank[b] - planRank[a])[0] || d.user.plan;
+    const useServerReferral = Boolean(d.referralReward);
+    const cloudAuthoritative = useServerReferral ? null : fsProfile || pubProfile;
+    const rawLevel = cloudAuthoritative
+      ? Math.max(1, Number(cloudAuthoritative.level) || 1)
+      : Math.max(1, d.user.level || 1);
+    const rawXp = cloudAuthoritative
+      ? Math.max(1, Number(cloudAuthoritative.xp) || 1)
+      : Math.max(1, d.user.xp || 1);
+    const finalXp = Math.max(rawXp, rawLevel > 1 ? (rawLevel - 1) * 100 : 1);
+    const finalLevel = Math.max(rawLevel, Math.floor(finalXp / 100) + 1);
+    const finalPoints = useServerReferral
+      ? Math.max(0, d.user.points || 0)
+      : fsProfile && typeof fsProfile.points === 'number'
+      ? Math.max(0, Math.floor(fsProfile.points))
+      : pubProfile && typeof pubProfile.points === 'number'
+      ? Math.max(0, Math.floor(pubProfile.points))
+      : Math.max(0, d.user.points || 0);
+    const finalPlan: 'free' | 'premium' | 'pro' =
+      fsProfile?.plan === 'pro' || fsProfile?.plan === 'premium' || fsProfile?.plan === 'free'
+        ? fsProfile.plan
+        : pubProfile?.plan === 'pro' || pubProfile?.plan === 'premium' || pubProfile?.plan === 'free'
+        ? pubProfile.plan
+        : d.user.plan;
 
     const mergedUser: AuthUser = {
       ...d.user,
-      xp: mergedXp,
+      xp: finalXp,
       level: finalLevel,
-      points: mergedPoints,
-      plan: bestPlan,
-      planUntil: d.user.planUntil || fsProfile?.planUntil || null,
-      displayName: d.user.displayName || fsProfile?.displayName || pubProfile?.displayName || '',
-      avatarUrl: d.user.avatarUrl || fsProfile?.avatarUrl || pubProfile?.avatarUrl || '',
-      bio: d.user.bio || fsProfile?.bio || pubProfile?.bio || '',
-      nameColor:
-        d.user.nameColor && d.user.nameColor !== '#E2E8F0'
-          ? d.user.nameColor
-          : fsProfile?.nameColor || pubProfile?.nameColor || d.user.nameColor,
-      badge: d.user.badge || fsProfile?.badge || pubProfile?.badge || '',
+      points: finalPoints,
+      plan: finalPlan,
+      planUntil:
+        fsProfile && fsProfile.planUntil !== undefined
+          ? fsProfile.planUntil
+          : d.user.planUntil || null,
+      displayName: fsProfile?.displayName || pubProfile?.displayName || d.user.displayName || '',
+      avatarUrl: fsProfile?.avatarUrl || pubProfile?.avatarUrl || d.user.avatarUrl || '',
+      bio: fsProfile?.bio || pubProfile?.bio || d.user.bio || '',
+      nameColor: fsProfile?.nameColor || pubProfile?.nameColor || d.user.nameColor,
+      badge: fsProfile?.badge ?? pubProfile?.badge ?? d.user.badge ?? '',
     };
 
     if (d.token) setAuthToken(d.token);
@@ -443,6 +444,69 @@ export default function App() {
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, [lang, syncFirebaseUser]);
+
+  useEffect(() => {
+    const unsubCfg = subscribeToAppConfig((cloudCfg) => {
+      setSiteConfig((prev) => ({ ...prev, ...cloudCfg }));
+    });
+    return () => unsubCfg();
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const unsubUser = subscribeToUserProfile(user.id, (fsProfile) => {
+      const nextXpRaw = Math.max(1, Number(fsProfile.xp) || 1);
+      const nextLevelRaw = Math.max(1, Number(fsProfile.level) || 1);
+      const nextXp = Math.max(nextXpRaw, nextLevelRaw > 1 ? (nextLevelRaw - 1) * 100 : 1);
+      const nextLevel = Math.max(nextLevelRaw, Math.floor(nextXp / 100) + 1);
+      const nextPoints = Math.max(0, Math.floor(Number(fsProfile.points) || 0));
+      const nextPlan: 'free' | 'premium' | 'pro' =
+        fsProfile.plan === 'pro' ? 'pro' : fsProfile.plan === 'premium' ? 'premium' : 'free';
+      let statsChanged = false;
+      setUser((prev) => {
+        if (!prev || prev.id !== fsProfile.uid) return prev;
+        if (
+          prev.xp === nextXp &&
+          prev.level === nextLevel &&
+          prev.points === nextPoints &&
+          prev.plan === nextPlan &&
+          (prev.planUntil ?? null) === (fsProfile.planUntil ?? null) &&
+          (prev.displayName || '') === (fsProfile.displayName || prev.displayName || '') &&
+          (prev.avatarUrl || '') === (fsProfile.avatarUrl || prev.avatarUrl || '') &&
+          (prev.bio || '') === (fsProfile.bio || prev.bio || '') &&
+          (prev.nameColor || '') === (fsProfile.nameColor || prev.nameColor || '') &&
+          (prev.badge || '') === (fsProfile.badge ?? prev.badge ?? '')
+        ) {
+          return prev;
+        }
+        if (
+          prev.xp !== nextXp ||
+          prev.level !== nextLevel ||
+          prev.points !== nextPoints ||
+          prev.plan !== nextPlan
+        ) {
+          statsChanged = true;
+        }
+        return {
+          ...prev,
+          xp: nextXp,
+          level: nextLevel,
+          points: nextPoints,
+          plan: nextPlan,
+          planUntil: fsProfile.planUntil !== undefined ? fsProfile.planUntil : prev.planUntil,
+          displayName: fsProfile.displayName ?? prev.displayName,
+          avatarUrl: fsProfile.avatarUrl || prev.avatarUrl,
+          bio: fsProfile.bio ?? prev.bio,
+          nameColor: fsProfile.nameColor || prev.nameColor,
+          badge: fsProfile.badge ?? prev.badge,
+        };
+      });
+      if (statsChanged) {
+        void apiRequest('/api/auth/sync-stats', { method: 'POST' }).catch(() => {});
+      }
+    });
+    return () => unsubUser();
+  }, [user?.id]);
 
   useEffect(() => {
     if (user) {

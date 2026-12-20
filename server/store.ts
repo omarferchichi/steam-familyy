@@ -30,6 +30,7 @@ export interface StoredUser {
   referredBy?: string | null;
   referralsCount?: number;
   referralPointsEarned?: number;
+  statsUpdatedAt?: number;
   isSeededLeader?: boolean;
 }
 

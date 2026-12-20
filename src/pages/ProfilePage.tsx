@@ -96,26 +96,27 @@ export function ProfilePage({
         const mergedUploads = Array.from(uploadsMap.values()).sort((a, b) =>
           b.createdAt.localeCompare(a.createdAt)
         );
-        const mergedLevel = Math.max(
-          1,
-          user.level || 1,
-          fsProfile?.level || 1,
-          pubProfile?.level || 1
-        );
-        const mergedXp = Math.max(
-          1,
-          user.xp || 1,
-          fsProfile?.xp || 1,
-          pubProfile?.xp || 1,
-          mergedLevel > 1 ? (mergedLevel - 1) * 100 : 1
-        );
-        const finalLevel = Math.max(mergedLevel, Math.floor(mergedXp / 100) + 1);
-        const mergedPoints = Math.max(
-          0,
-          user.points || 0,
-          fsProfile?.points || 0,
-          pubProfile?.points || 0
-        );
+        const authCloud = fsProfile || pubProfile;
+        const rawLevel = authCloud
+          ? Math.max(1, Number(authCloud.level) || 1)
+          : Math.max(1, user.level || 1);
+        const rawXp = authCloud
+          ? Math.max(1, Number(authCloud.xp) || 1)
+          : Math.max(1, user.xp || 1);
+        const finalXp = Math.max(rawXp, rawLevel > 1 ? (rawLevel - 1) * 100 : 1);
+        const finalLevel = Math.max(rawLevel, Math.floor(finalXp / 100) + 1);
+        const finalPoints =
+          fsProfile && typeof fsProfile.points === 'number'
+            ? Math.max(0, Math.floor(fsProfile.points))
+            : pubProfile && typeof pubProfile.points === 'number'
+            ? Math.max(0, Math.floor(pubProfile.points))
+            : Math.max(0, user.points || 0);
+        const finalPlan: 'free' | 'premium' | 'pro' =
+          fsProfile?.plan === 'pro' || fsProfile?.plan === 'premium' || fsProfile?.plan === 'free'
+            ? fsProfile.plan
+            : pubProfile?.plan === 'pro' || pubProfile?.plan === 'premium' || pubProfile?.plan === 'free'
+            ? pubProfile.plan
+            : user.plan;
         const uploadsCount = Math.max(
           0,
           mergedUploads.length,
@@ -131,17 +132,15 @@ export function ProfilePage({
         );
         setProfile({
           ...user,
-          xp: mergedXp,
+          xp: finalXp,
           level: finalLevel,
-          points: mergedPoints,
-          displayName: user.displayName || fsProfile?.displayName || pubProfile?.displayName || '',
-          avatarUrl: user.avatarUrl || fsProfile?.avatarUrl || pubProfile?.avatarUrl || '',
-          bio: user.bio || fsProfile?.bio || pubProfile?.bio || '',
-          nameColor:
-            user.nameColor && user.nameColor !== '#E2E8F0'
-              ? user.nameColor
-              : fsProfile?.nameColor || pubProfile?.nameColor || user.nameColor,
-          badge: user.badge || fsProfile?.badge || pubProfile?.badge || '',
+          points: finalPoints,
+          plan: finalPlan,
+          displayName: fsProfile?.displayName || pubProfile?.displayName || user.displayName || '',
+          avatarUrl: fsProfile?.avatarUrl || pubProfile?.avatarUrl || user.avatarUrl || '',
+          bio: fsProfile?.bio || pubProfile?.bio || user.bio || '',
+          nameColor: fsProfile?.nameColor || pubProfile?.nameColor || user.nameColor,
+          badge: fsProfile?.badge ?? pubProfile?.badge ?? user.badge ?? '',
         });
         setStats({
           uploadsCount,
@@ -189,36 +188,37 @@ export function ProfilePage({
           const mergedUploads = Array.from(uploadsMap.values()).sort((a, b) =>
             b.createdAt.localeCompare(a.createdAt)
           );
-          const mergedLevel = Math.max(1, sp?.level || 1, cloudPub?.level || 1);
-          const mergedXp = Math.max(
-            1,
-            sp?.xp || 1,
-            cloudPub?.xp || 1,
-            mergedLevel > 1 ? (mergedLevel - 1) * 100 : 1
-          );
-          const finalLevel = Math.max(mergedLevel, Math.floor(mergedXp / 100) + 1);
-          const planRank: Record<string, number> = { free: 0, premium: 1, pro: 2 };
-          const spPlan = sp?.plan || 'free';
-          const cpPlan = cloudPub?.plan || 'free';
-          const plan = (planRank[cpPlan] ?? 0) > (planRank[spPlan] ?? 0) ? cpPlan : spPlan;
+          const rawLevel = cloudPub
+            ? Math.max(1, Number(cloudPub.level) || 1)
+            : Math.max(1, sp?.level || 1);
+          const rawXp = cloudPub
+            ? Math.max(1, Number(cloudPub.xp) || 1)
+            : Math.max(1, sp?.xp || 1);
+          const finalXp = Math.max(rawXp, rawLevel > 1 ? (rawLevel - 1) * 100 : 1);
+          const finalLevel = Math.max(rawLevel, Math.floor(finalXp / 100) + 1);
+          const plan =
+            cloudPub?.plan === 'pro' || cloudPub?.plan === 'premium' || cloudPub?.plan === 'free'
+              ? cloudPub.plan
+              : sp?.plan || 'free';
+          const finalPoints =
+            cloudPub && typeof cloudPub.points === 'number'
+              ? Math.max(0, Math.floor(cloudPub.points))
+              : Math.max(0, sp?.points || 0);
 
           setProfile({
             id: sp?.id || cloudPub?.uid || targetUserId,
-            username: sp?.username || cloudPub?.username || 'Member',
-            displayName: sp?.displayName || cloudPub?.displayName || '',
-            avatarUrl: sp?.avatarUrl || cloudPub?.avatarUrl || '',
-            xp: mergedXp,
+            username: cloudPub?.username || sp?.username || 'Member',
+            displayName: cloudPub?.displayName || sp?.displayName || '',
+            avatarUrl: cloudPub?.avatarUrl || sp?.avatarUrl || '',
+            xp: finalXp,
             level: finalLevel,
-            points: Math.max(0, sp?.points || 0, cloudPub?.points || 0),
+            points: finalPoints,
             plan,
-            role: sp?.role || cloudPub?.role || 'user',
-            nameColor:
-              sp?.nameColor && sp.nameColor !== '#E2E8F0'
-                ? sp.nameColor
-                : cloudPub?.nameColor || sp?.nameColor || '#E2E8F0',
-            badge: sp?.badge || cloudPub?.badge || '',
-            bio: sp?.bio || cloudPub?.bio || '',
-            createdAt: sp?.createdAt || cloudPub?.createdAt || new Date().toISOString(),
+            role: cloudPub?.role || sp?.role || 'user',
+            nameColor: cloudPub?.nameColor || sp?.nameColor || '#E2E8F0',
+            badge: cloudPub?.badge ?? sp?.badge ?? '',
+            bio: cloudPub?.bio || sp?.bio || '',
+            createdAt: cloudPub?.createdAt || sp?.createdAt || new Date().toISOString(),
           });
           setStats({
             uploadsCount: Math.max(

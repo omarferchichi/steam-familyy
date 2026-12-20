@@ -63,19 +63,17 @@ export function LeaderboardPage({ lang = 'en', onOpenProfile }: LeaderboardPageP
               badge: cp.badge || '',
             });
           } else {
-            const bestXp = Math.max(existing.xp || 1, cpXp);
-            const bestLevel = Math.max(existing.level || 1, cpLevel, Math.floor(bestXp / 100) + 1);
+            const bestXp = Math.max(1, cpXp);
+            const bestLevel = Math.max(cpLevel, Math.floor(bestXp / 100) + 1);
             mergedMap.set(uid, {
               ...existing,
               xp: bestXp,
               level: bestLevel,
-              displayName: existing.displayName || cp.displayName || '',
-              avatarUrl: existing.avatarUrl || cp.avatarUrl || '',
-              nameColor:
-                existing.nameColor && existing.nameColor !== '#E2E8F0'
-                  ? existing.nameColor
-                  : cp.nameColor || existing.nameColor,
-              badge: existing.badge || cp.badge || '',
+              plan: cp.plan || existing.plan,
+              displayName: cp.displayName || existing.displayName || '',
+              avatarUrl: cp.avatarUrl || existing.avatarUrl || '',
+              nameColor: cp.nameColor || existing.nameColor,
+              badge: cp.badge ?? existing.badge ?? '',
             });
           }
         }

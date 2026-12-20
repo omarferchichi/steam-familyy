@@ -161,36 +161,45 @@ export function LoginPage({
         points: synced.user.points,
       }).catch(() => {});
     }
-    const planRank: Record<'free' | 'premium' | 'pro', number> = { free: 0, premium: 1, pro: 2 };
-    const mergedLevel = Math.max(1, synced.user.level || 1, fsProfile?.level || 1, pubProfile?.level || 1);
-    const mergedXp = Math.max(
-      1,
-      synced.user.xp || 1,
-      fsProfile?.xp || 1,
-      pubProfile?.xp || 1,
-      mergedLevel > 1 ? (mergedLevel - 1) * 100 : 1
-    );
-    const mergedPoints = Math.max(0, synced.user.points || 0, fsProfile?.points || 0, pubProfile?.points || 0);
-    const bestPlan =
-      [synced.user.plan, fsProfile?.plan, pubProfile?.plan]
-        .filter((p): p is 'free' | 'premium' | 'pro' => p === 'free' || p === 'premium' || p === 'pro')
-        .sort((a, b) => planRank[b] - planRank[a])[0] || synced.user.plan;
+    const useServerReferral = Boolean(synced.referralReward);
+    const cloudAuth = useServerReferral ? null : fsProfile || pubProfile;
+    const rawLevel = cloudAuth
+      ? Math.max(1, Number(cloudAuth.level) || 1)
+      : Math.max(1, synced.user.level || 1);
+    const rawXp = cloudAuth
+      ? Math.max(1, Number(cloudAuth.xp) || 1)
+      : Math.max(1, synced.user.xp || 1);
+    const finalXp = Math.max(rawXp, rawLevel > 1 ? (rawLevel - 1) * 100 : 1);
+    const finalLevel = Math.max(rawLevel, Math.floor(finalXp / 100) + 1);
+    const finalPoints = useServerReferral
+      ? Math.max(0, synced.user.points || 0)
+      : fsProfile && typeof fsProfile.points === 'number'
+      ? Math.max(0, Math.floor(fsProfile.points))
+      : pubProfile && typeof pubProfile.points === 'number'
+      ? Math.max(0, Math.floor(pubProfile.points))
+      : Math.max(0, synced.user.points || 0);
+    const finalPlan: 'free' | 'premium' | 'pro' =
+      fsProfile?.plan === 'pro' || fsProfile?.plan === 'premium' || fsProfile?.plan === 'free'
+        ? fsProfile.plan
+        : pubProfile?.plan === 'pro' || pubProfile?.plan === 'premium' || pubProfile?.plan === 'free'
+        ? pubProfile.plan
+        : synced.user.plan;
 
     const mergedUser: AuthUser = {
       ...synced.user,
-      xp: mergedXp,
-      level: Math.max(mergedLevel, Math.floor(mergedXp / 100) + 1),
-      points: mergedPoints,
-      plan: bestPlan,
-      planUntil: synced.user.planUntil || fsProfile?.planUntil || null,
-      displayName: synced.user.displayName || fsProfile?.displayName || pubProfile?.displayName || '',
-      avatarUrl: synced.user.avatarUrl || fsProfile?.avatarUrl || pubProfile?.avatarUrl || '',
-      bio: synced.user.bio || fsProfile?.bio || pubProfile?.bio || '',
-      nameColor:
-        synced.user.nameColor && synced.user.nameColor !== '#E2E8F0'
-          ? synced.user.nameColor
-          : fsProfile?.nameColor || pubProfile?.nameColor || synced.user.nameColor,
-      badge: synced.user.badge || fsProfile?.badge || pubProfile?.badge || '',
+      xp: finalXp,
+      level: finalLevel,
+      points: finalPoints,
+      plan: finalPlan,
+      planUntil:
+        fsProfile && fsProfile.planUntil !== undefined
+          ? fsProfile.planUntil
+          : synced.user.planUntil || null,
+      displayName: fsProfile?.displayName || pubProfile?.displayName || synced.user.displayName || '',
+      avatarUrl: fsProfile?.avatarUrl || pubProfile?.avatarUrl || synced.user.avatarUrl || '',
+      bio: fsProfile?.bio || pubProfile?.bio || synced.user.bio || '',
+      nameColor: fsProfile?.nameColor || pubProfile?.nameColor || synced.user.nameColor,
+      badge: fsProfile?.badge ?? pubProfile?.badge ?? synced.user.badge ?? '',
     };
 
     if (synced.token) setAuthToken(synced.token);
