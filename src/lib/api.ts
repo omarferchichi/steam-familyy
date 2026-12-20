@@ -87,6 +87,7 @@ export async function apiRequest<T>(
 
 export const TELEGRAM_URL = 'https://t.me/omarr_rr1';
 export const TELEGRAM_HANDLE = '@omarr_rr1';
+export const TELEGRAM_GROUP_URL = 'https://t.me/+oTgb1X7u0mU4NDY0';
 
 export function timeAgo(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));

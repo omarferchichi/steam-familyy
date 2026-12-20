@@ -753,7 +753,9 @@ export default function App() {
             onOpenPremium={() => navigate('premium')}
           />
         )}
-        {page === 'messages' && <MessagesPage user={user} initialRecipient={messageRecipient} />}
+        {page === 'messages' && (
+          <MessagesPage user={user} lang={lang} initialRecipient={messageRecipient} />
+        )}
         {page === 'notifications' && <NotificationsPage />}
       </main>
 
