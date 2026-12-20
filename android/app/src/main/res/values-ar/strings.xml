@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SteamDrop</string>
+    <string name="tagline">شاهد. افتح. العب.</string>
+    <string name="welcome_prefix">مرحباً بك في</string>
+    <string name="explore_drops">استكشف العروض</string>
+    <string name="join_community">انضم للمجتمع</string>
+    <string name="latest_drops">أحدث العروض</string>
+    <string name="view_all">عرض الكل</string>
+    <string name="watch_ad_unlock">شاهد إعلاناً للفتح</string>
+    <string name="vip_only">VIP فقط</string>
+    <string name="upgrade_vip">الترقية إلى VIP</string>
+    <string name="login_required">يتطلب تسجيل الدخول</string>
+    <string name="account_access">بيانات الوصول للحساب</string>
+    <string name="report">إبلاغ</string>
+    <string name="report_not_working">الإبلاغ عن مشكلة</string>
+    <string name="ad_label">إعلان</string>
+    <string name="demo_login">دخول تجريبي (Debug)</string>
+    <string name="firebase_not_configured">لم يتم إعداد Firebase بعد. أضف ملف google-services.json واتبع SETUP.md.</string>
+    <string name="billing_not_configured">لم يتم إعداد فوترة Google Play بعد.</string>
+</resources>

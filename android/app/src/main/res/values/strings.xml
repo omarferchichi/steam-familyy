@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SteamDrop</string>
+    <string name="tagline">Watch. Unlock. Play.</string>
+    <string name="welcome_prefix">Welcome to</string>
+    <string name="explore_drops">Explore Drops</string>
+    <string name="join_community">Join Community</string>
+    <string name="latest_drops">Latest Drops</string>
+    <string name="view_all">View All</string>
+    <string name="watch_ad_unlock">Watch Ad to Unlock</string>
+    <string name="vip_only">VIP only</string>
+    <string name="upgrade_vip">Upgrade to VIP</string>
+    <string name="login_required">Login Required</string>
+    <string name="account_access">ACCOUNT ACCESS</string>
+    <string name="report">Report</string>
+    <string name="report_not_working">Report not working</string>
+    <string name="ad_label">Ad</string>
+    <string name="demo_login">Demo Login (Debug)</string>
+    <string name="firebase_not_configured">Firebase is not configured yet. Add google-services.json and follow SETUP.md.</string>
+    <string name="billing_not_configured">Google Play Billing is not configured yet.</string>
+</resources>

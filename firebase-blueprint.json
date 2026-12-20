@@ -1,0 +1,243 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Private SteamDrop member profile (strictly owner or admin read access)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9._\\-]+$" },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 700000 },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "nameColor": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "badge": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "plan": { "type": "string", "enum": ["free", "premium", "pro"] },
+        "planUntil": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["user", "mod", "admin"] },
+        "xp": { "type": "number" },
+        "level": { "type": "number" },
+        "points": { "type": "number" },
+        "unlocksToday": { "type": "number" },
+        "uploadsCount": { "type": "number" },
+        "totalLikes": { "type": "number" },
+        "disabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "username", "usernameLower", "plan", "role", "xp", "level", "points", "unlocksToday", "disabled", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public SteamDrop member card (strictly no email or private PII)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 700000 },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "nameColor": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "badge": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "xp": { "type": "number" },
+        "level": { "type": "number" },
+        "points": { "type": "number" },
+        "uploadsCount": { "type": "number" },
+        "totalLikes": { "type": "number" },
+        "plan": { "type": "string", "enum": ["free", "premium", "pro"] },
+        "role": { "type": "string", "enum": ["user", "mod", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "xp", "level", "plan", "role", "createdAt", "updatedAt"]
+    },
+    "UsernameIndex": {
+      "title": "UsernameIndex",
+      "description": "Exact-ID username lookup index for username + password sign-in (list queries strictly forbidden)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "username", "createdAt"]
+    },
+    "Drop": {
+      "title": "Drop",
+      "description": "Public SteamDrop game listing (never contains account passwords)",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "games": { "type": "array" },
+        "gamesCount": { "type": "number" },
+        "pointsCost": { "type": "number" },
+        "unlockRequirement": { "type": "string", "enum": ["login", "like", "comment", "vip"] },
+        "access": { "type": "string", "enum": ["free", "vip"] },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "pinned": { "type": "boolean" },
+        "publisherId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publisherName": { "type": "string", "maxLength": 32 },
+        "instructions": { "type": "string", "maxLength": 600 },
+        "steamVerified": { "type": "boolean" },
+        "steamPersonaName": { "type": "string", "maxLength": 64 },
+        "steamProfileUrl": { "type": "string", "maxLength": 300 },
+        "steamAvatarUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "gamesCount", "access", "status", "publisherId", "createdAt", "updatedAt"]
+    },
+    "DropSecret": {
+      "title": "DropSecret",
+      "description": "Steam credentials readable only by publisher, admin, or verified buyer with an unlock receipt",
+      "type": "object",
+      "properties": {
+        "dropId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publisherId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "steamUsername": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "steamPassword": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "instructions": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dropId", "publisherId", "steamUsername", "steamPassword", "createdAt", "updatedAt"]
+    },
+    "UnlockReceipt": {
+      "title": "UnlockReceipt",
+      "description": "Per-user proof of drop unlock gating access to DropSecret",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dropId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pointsPaid": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dropId", "pointsPaid", "createdAt"]
+    },
+    "StoreProduct": {
+      "title": "StoreProduct",
+      "description": "Store item catalog (admin-only write)",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 60 },
+        "pricePoints": { "type": "number" },
+        "inStock": { "type": "boolean" },
+        "stockCount": { "type": "number" },
+        "rating": { "type": "number" },
+        "gradient": { "type": "string", "maxLength": 120 },
+        "tag": { "type": "string", "maxLength": 16 },
+        "description": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 700000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "pricePoints", "inStock", "stockCount", "updatedAt"]
+    },
+    "Giveaway": {
+      "title": "Giveaway",
+      "description": "Community giveaway (admin-only write)",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 800 },
+        "prize": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "maxEntries": { "type": "number" },
+        "endsAt": { "type": "string", "maxLength": 60 },
+        "taskLabel": { "type": "string", "maxLength": 180 },
+        "taskUrl": { "type": "string", "maxLength": 300 },
+        "winner": { "type": "string", "maxLength": 60 },
+        "imageUrl": { "type": "string", "maxLength": 700000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "prize", "status", "maxEntries", "updatedAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Drop discussion comment (verified user create, admin delete)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dropId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "text": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dropId", "username", "text", "createdAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "Drop like record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Moderation report queue (admin read-only)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dropId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 4, "maxLength": 300 },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dropId", "reason", "resolved", "createdAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global SteamDrop settings editable exclusively by owner omar56417943@gmail.com and co-owner mouhebmouheb121@gmail.com",
+      "type": "object",
+      "properties": {
+        "dailyFreeUnlockLimit": { "type": "number" },
+        "autoDisableReportThreshold": { "type": "number" },
+        "telegramHandle": { "type": "string", "maxLength": 64 },
+        "telegramUrl": { "type": "string", "maxLength": 200 },
+        "announcement": { "type": "string", "maxLength": 300 },
+        "announcementImageUrl": { "type": "string", "maxLength": 700000 },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dailyFreeUnlockLimit", "autoDisableReportThreshold", "telegramHandle", "updatedAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Immutable referral attribution proving inviter and invitee earned bonus points once",
+      "type": "object",
+      "properties": {
+        "inviterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referralCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "inviteeName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "inviterRewardPts": { "type": "number" },
+        "inviteeRewardPts": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviterUid", "inviteeUid", "referralCode", "inviteeName", "inviterRewardPts", "inviteeRewardPts", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/User" }, "description": "Private member profiles (owner/admin only)" },
+    "/users/{uid}/unlocks/{dropId}": { "schema": { "$ref": "#/entities/UnlockReceipt" }, "description": "Verified unlock receipts for drop secrets" },
+    "/publicProfiles/{uid}": { "schema": { "$ref": "#/entities/PublicProfile" }, "description": "Public member display profiles (no email/PII)" },
+    "/usernames/{usernameLower}": { "schema": { "$ref": "#/entities/UsernameIndex" }, "description": "Exact-ID username lookup for sign-in (list forbidden)" },
+    "/drops/{dropId}": { "schema": { "$ref": "#/entities/Drop" }, "description": "Public drops catalog (no credentials)" },
+    "/dropSecrets/{dropId}": { "schema": { "$ref": "#/entities/DropSecret" }, "description": "Steam credentials (publisher, admin, or unlocked buyer get-only)" },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/StoreProduct" }, "description": "Store products catalog (admin-only write)" },
+    "/giveaways/{giveawayId}": { "schema": { "$ref": "#/entities/Giveaway" }, "description": "Giveaways catalog (admin-only write)" },
+    "/comments/{dropId}/items/{commentId}": { "schema": { "$ref": "#/entities/Comment" }, "description": "Drop discussion comments" },
+    "/likes/{dropId}/users/{uid}": { "schema": { "$ref": "#/entities/Like" }, "description": "Drop likes" },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Moderation reports queue (admin read-only)" },
+    "/referrals/{inviteeUid}": { "schema": { "$ref": "#/entities/Referral" }, "description": "Immutable referral attribution records" },
+    "/admins/{uid}": { "schema": { "type": "object" }, "description": "Owner/admin allowlist (never client-writable)" },
+    "/config/app": { "schema": { "$ref": "#/entities/AppConfig" }, "description": "Global site config (admin-only write)" }
+  }
+}

@@ -1,0 +1,609 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly allowed below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------- Global Helpers ----------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ONLY verified owner omar56417943@gmail.com, co-owner mouhebmouheb121@gmail.com (or server-provisioned /admins/{uid}) can edit or delete site data
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email in ['omar56417943@gmail.com', 'mouhebmouheb121@gmail.com']
+        )
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 24 && id.matches('^[a-z0-9._\\-]+$');
+    }
+
+    // ---------------- Validation Blueprints ----------------
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'username', 'usernameLower', 'plan', 'role',
+          'xp', 'level', 'points', 'unlocksToday', 'disabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'username', 'usernameLower', 'displayName', 'avatarUrl',
+          'bio', 'nameColor', 'badge', 'plan', 'planUntil', 'role',
+          'xp', 'level', 'points', 'unlocksToday', 'disabled',
+          'uploadsCount', 'totalLikes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-zA-Z0-9._\\-]+$')
+        && data.usernameLower is string && data.usernameLower.size() >= 3 && data.usernameLower.size() <= 24 && data.usernameLower.matches('^[a-z0-9._\\-]+$')
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 32))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 700000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 240))
+        && (!('nameColor' in data) || (data.nameColor is string && data.nameColor.size() <= 32))
+        && (!('badge' in data) || (data.badge is string && data.badge.size() <= 24))
+        && data.plan in ['free', 'premium', 'pro']
+        && (!('planUntil' in data) || data.planUntil == null || (data.planUntil is string && data.planUntil.size() <= 64))
+        && data.role in ['user', 'mod', 'admin']
+        && data.xp is number && data.xp >= 0 && data.xp <= 100000000
+        && data.level is number && data.level >= 1 && data.level <= 100000
+        && data.points is number && data.points >= 0 && data.points <= 100000000
+        && data.unlocksToday is number && data.unlocksToday >= 0 && data.unlocksToday <= 10000
+        && (!('uploadsCount' in data) || (data.uploadsCount is number && data.uploadsCount >= 0 && data.uploadsCount <= 1000000))
+        && (!('totalLikes' in data) || (data.totalLikes is number && data.totalLikes >= 0 && data.totalLikes <= 1000000))
+        && data.disabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'xp', 'level', 'plan', 'role', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'avatarUrl', 'bio', 'nameColor',
+          'badge', 'xp', 'level', 'points', 'plan', 'role',
+          'uploadsCount', 'totalLikes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-zA-Z0-9._\\-]+$')
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 32))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 700000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 240))
+        && (!('nameColor' in data) || (data.nameColor is string && data.nameColor.size() <= 32))
+        && (!('badge' in data) || (data.badge is string && data.badge.size() <= 24))
+        && data.xp is number && data.xp >= 0 && data.xp <= 100000000
+        && data.level is number && data.level >= 1 && data.level <= 100000
+        && (!('points' in data) || (data.points is number && data.points >= 0 && data.points <= 100000000))
+        && (!('uploadsCount' in data) || (data.uploadsCount is number && data.uploadsCount >= 0 && data.uploadsCount <= 1000000))
+        && (!('totalLikes' in data) || (data.totalLikes is number && data.totalLikes >= 0 && data.totalLikes <= 1000000))
+        && data.plan in ['free', 'premium', 'pro']
+        && data.role in ['user', 'mod', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameIndex(data) {
+      return data.keys().hasAll(['uid', 'email', 'username', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'username', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-zA-Z0-9._\\-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDrop(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'gamesCount', 'access', 'status', 'publisherId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'games', 'gamesCount', 'pointsCost', 'unlockRequirement',
+          'access', 'status', 'pinned', 'publisherId', 'publisherName', 'instructions',
+          'steamVerified', 'steamPersonaName', 'steamProfileUrl', 'steamAvatarUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 100
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 2000
+        && (!('games' in data) || (data.games is list && data.games.size() <= 40 && (data.games.size() == 0 || data.games[0] is string)))
+        && data.gamesCount is number && data.gamesCount >= 0 && data.gamesCount <= 100
+        && (!('pointsCost' in data) || (data.pointsCost is number && data.pointsCost >= 0 && data.pointsCost <= 5000))
+        && (!('unlockRequirement' in data) || data.unlockRequirement in ['login', 'like', 'comment', 'vip'])
+        && data.access in ['free', 'vip']
+        && data.status in ['active', 'disabled']
+        && (!('pinned' in data) || data.pinned is bool)
+        && isValidId(data.publisherId)
+        && (!('publisherName' in data) || (data.publisherName is string && data.publisherName.size() <= 32))
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 600))
+        && (!('steamVerified' in data) || data.steamVerified is bool)
+        && (!('steamPersonaName' in data) || (data.steamPersonaName is string && data.steamPersonaName.size() <= 64))
+        && (!('steamProfileUrl' in data) || (data.steamProfileUrl is string && data.steamProfileUrl.size() <= 300))
+        && (!('steamAvatarUrl' in data) || (data.steamAvatarUrl is string && data.steamAvatarUrl.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDropSecret(data) {
+      return data.keys().hasAll([
+          'dropId', 'publisherId', 'steamUsername', 'steamPassword', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dropId', 'publisherId', 'steamUsername', 'steamPassword', 'instructions', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.dropId)
+        && isValidId(data.publisherId)
+        && data.steamUsername is string && data.steamUsername.size() >= 1 && data.steamUsername.size() <= 200
+        && data.steamPassword is string && data.steamPassword.size() >= 1 && data.steamPassword.size() <= 500
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 600))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnlockReceipt(data) {
+      return data.keys().hasAll(['uid', 'dropId', 'pointsPaid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'dropId', 'pointsPaid', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidId(data.dropId)
+        && data.pointsPaid is number && data.pointsPaid >= 0 && data.pointsPaid <= 5000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['uid', 'dropId', 'username', 'text', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'dropId', 'username', 'text', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidId(data.dropId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 32
+        && data.text is string && data.text.size() >= 2 && data.text.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLike(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStoreProduct(data) {
+      return data.keys().hasAll(['title', 'pricePoints', 'inStock', 'stockCount', 'updatedAt'])
+        && data.keys().hasOnly([
+          'title', 'category', 'pricePoints', 'inStock', 'stockCount',
+          'rating', 'gradient', 'tag', 'description', 'imageUrl', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && (!('category' in data) || (data.category is string && data.category.size() <= 60))
+        && data.pricePoints is number && data.pricePoints >= 0 && data.pricePoints <= 1000000
+        && data.inStock is bool
+        && data.stockCount is number && data.stockCount >= 0 && data.stockCount <= 1000000
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
+        && (!('gradient' in data) || (data.gradient is string && data.gradient.size() <= 120))
+        && (!('tag' in data) || (data.tag is string && data.tag.size() <= 16))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 700000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGiveaway(data) {
+      return data.keys().hasAll(['title', 'prize', 'status', 'maxEntries', 'updatedAt'])
+        && data.keys().hasOnly([
+          'title', 'description', 'prize', 'status', 'maxEntries',
+          'endsAt', 'taskLabel', 'taskUrl', 'winner', 'imageUrl', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 800))
+        && data.prize is string && data.prize.size() >= 1 && data.prize.size() <= 80
+        && data.status in ['active', 'ended']
+        && data.maxEntries is number && data.maxEntries >= 1 && data.maxEntries <= 1000000
+        && (!('endsAt' in data) || (data.endsAt is string && data.endsAt.size() <= 60))
+        && (!('taskLabel' in data) || (data.taskLabel is string && data.taskLabel.size() <= 180))
+        && (!('taskUrl' in data) || (data.taskUrl is string && data.taskUrl.size() <= 300))
+        && (!('winner' in data) || data.winner == null || (data.winner is string && data.winner.size() <= 60))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 700000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['dailyFreeUnlockLimit', 'autoDisableReportThreshold', 'telegramHandle', 'updatedAt'])
+        && data.keys().hasOnly([
+          'dailyFreeUnlockLimit', 'autoDisableReportThreshold', 'telegramHandle',
+          'telegramUrl', 'announcement', 'announcementImageUrl', 'maintenanceMode', 'updatedAt'
+        ])
+        && data.dailyFreeUnlockLimit is number && data.dailyFreeUnlockLimit >= 1 && data.dailyFreeUnlockLimit <= 1000
+        && data.autoDisableReportThreshold is number && data.autoDisableReportThreshold >= 1 && data.autoDisableReportThreshold <= 100
+        && data.telegramHandle is string && data.telegramHandle.size() >= 1 && data.telegramHandle.size() <= 64
+        && (!('telegramUrl' in data) || (data.telegramUrl is string && data.telegramUrl.size() <= 200))
+        && (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 300))
+        && (!('announcementImageUrl' in data) || (data.announcementImageUrl is string && data.announcementImageUrl.size() <= 700000))
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['uid', 'dropId', 'reason', 'resolved', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'dropId', 'reason', 'resolved', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidId(data.dropId)
+        && data.reason is string && data.reason.size() >= 4 && data.reason.size() <= 300
+        && data.resolved is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll([
+          'inviterUid', 'inviteeUid', 'referralCode', 'inviteeName',
+          'inviterRewardPts', 'inviteeRewardPts', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'inviterUid', 'inviteeUid', 'referralCode', 'inviteeName',
+          'inviterRewardPts', 'inviteeRewardPts', 'createdAt'
+        ])
+        && isValidId(data.inviterUid)
+        && isValidId(data.inviteeUid)
+        && data.inviterUid != data.inviteeUid
+        && data.referralCode is string && data.referralCode.size() >= 3 && data.referralCode.size() <= 32
+        && data.inviteeName is string && data.inviteeName.size() >= 1 && data.inviteeName.size() <= 32
+        && data.inviterRewardPts == 15
+        && data.inviteeRewardPts == 10
+        && data.createdAt is timestamp;
+    }
+
+    function canUnlockDrop(uid, dropId) {
+      let d = get(/databases/$(database)/documents/drops/$(dropId)).data;
+      let u = get(/databases/$(database)/documents/users/$(uid)).data;
+      return d.publisherId == uid || (
+        d.status == 'active'
+        && (d.access == 'free' || u.plan in ['premium', 'pro'])
+        && (!('unlockRequirement' in d) || d.unlockRequirement != 'vip' || u.plan in ['premium', 'pro'])
+        && (!('unlockRequirement' in d) || d.unlockRequirement != 'like' || u.plan == 'pro' || exists(/databases/$(database)/documents/likes/$(dropId)/users/$(uid)))
+        && (
+          !('pointsCost' in d)
+          || d.pointsCost == 0
+          || (
+            u.points >= d.pointsCost &&
+            getAfter(/databases/$(database)/documents/users/$(uid)).data.points == u.points - d.pointsCost
+          )
+        )
+      );
+    }
+
+    // ---------------- Users (Private PII - Owner/Admin Only) ----------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(uid)
+            && incoming().email == request.auth.token.email
+            && incoming().plan == 'free'
+            && (!('planUntil' in incoming()) || incoming().planUntil == null)
+            && incoming().role == 'user'
+            && incoming().xp == 1
+            && incoming().level == 1
+            && incoming().points == 0
+            && incoming().unlocksToday == 0
+            && incoming().disabled == false
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerified()
+            && isOwner(uid)
+            && incoming().role == existing().role
+            && incoming().plan == existing().plan
+            && incoming().disabled == existing().disabled
+            && incoming().xp >= 0
+            && incoming().level >= 1
+            && incoming().points >= 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'usernameLower', 'displayName', 'avatarUrl', 'bio', 'nameColor',
+              'badge', 'xp', 'level', 'points', 'uploadsCount', 'totalLikes', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin()
+        && isValidId(uid)
+        && existing().email != 'omar56417943@gmail.com';
+
+      match /unlocks/{dropId} {
+        allow get: if isValidId(uid) && isValidId(dropId) && (isOwner(uid) || isAdmin());
+        allow list: if isOwner(uid) || isAdmin();
+        allow create: if isVerified()
+          && isValidId(uid)
+          && isValidId(dropId)
+          && isValidUnlockReceipt(incoming())
+          && (isOwner(uid) || isAdmin())
+          && incoming().uid == uid
+          && incoming().dropId == dropId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/drops/$(dropId))
+          && (isAdmin() || canUnlockDrop(uid, dropId));
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(uid) && isValidId(dropId);
+      }
+    }
+
+    // ---------------- Public Profiles (Strictly No Email / PII) ----------------
+    match /publicProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isValidPublicProfile(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(uid)
+            && incoming().plan == 'free'
+            && incoming().role == 'user'
+            && incoming().xp == 1
+            && incoming().level == 1
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidPublicProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerified()
+            && isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'displayName', 'avatarUrl', 'bio', 'nameColor', 'badge',
+              'xp', 'level', 'points', 'uploadsCount', 'totalLikes', 'updatedAt'
+            ])
+            && incoming().role == existing().role
+            && incoming().plan == existing().plan
+            && incoming().xp >= 0
+            && incoming().level >= 1
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ---------------- Username Lookup Index (Exact-ID Only, Never List) ----------------
+    match /usernames/{usernameLower} {
+      allow get: if isValidUsernameId(usernameLower);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidUsernameId(usernameLower)
+        && isValidUsernameIndex(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().username.lower() == usernameLower
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/usernames/$(usernameLower));
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidUsernameId(usernameLower)
+        && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    // ---------------- Drops Catalog (No Passwords; ONLY owner can edit/delete) ----------------
+    match /drops/{dropId} {
+      allow get: if isValidId(dropId) && (existing().status == 'active' || isAdmin());
+      allow list: if existing().status == 'active' || isAdmin();
+      allow create: if isVerified()
+        && isValidId(dropId)
+        && isValidDrop(incoming())
+        && (incoming().publisherId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(dropId)
+        && isValidDrop(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(dropId);
+    }
+
+    // Steam drop credentials: NEVER listable; readable ONLY by publisher, admin, or buyer with verified unlock receipt
+    match /dropSecrets/{dropId} {
+      allow list: if false;
+      allow get: if isVerified()
+        && isValidId(dropId)
+        && (
+          existing().publisherId == request.auth.uid ||
+          isAdmin() ||
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)/unlocks/$(dropId))
+        );
+      allow create: if isVerified()
+        && isValidId(dropId)
+        && isValidDropSecret(incoming())
+        && incoming().dropId == dropId
+        && (incoming().publisherId == request.auth.uid || isAdmin())
+        && existsAfter(/databases/$(database)/documents/drops/$(dropId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(dropId)
+        && isValidDropSecret(incoming())
+        && incoming().dropId == existing().dropId
+        && incoming().publisherId == existing().publisherId
+        && (existing().publisherId == request.auth.uid || isAdmin())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(dropId);
+    }
+
+    // ---------------- Store Products (ONLY owner can create/edit/delete) ----------------
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidStoreProduct(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidStoreProduct(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // ---------------- Giveaways (ONLY owner can create/edit/delete) ----------------
+    match /giveaways/{giveawayId} {
+      allow get: if isValidId(giveawayId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin()
+        && isValidId(giveawayId)
+        && isValidGiveaway(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(giveawayId)
+        && isValidGiveaway(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(giveawayId);
+    }
+
+    // Comments: verified users may create on active drops; ONLY owner admin can delete
+    match /comments/{dropId}/items/{commentId} {
+      allow get: if isValidId(dropId) && isValidId(commentId);
+      allow list: if isSignedIn();
+      allow create: if isVerified()
+        && isValidId(dropId)
+        && isValidId(commentId)
+        && isValidComment(incoming())
+        && incoming().dropId == dropId
+        && (incoming().uid == request.auth.uid || isAdmin())
+        && exists(/databases/$(database)/documents/drops/$(dropId))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(dropId) && isValidId(commentId);
+    }
+
+    // Likes: verified users manage their own like doc on existing drops
+    match /likes/{dropId}/users/{uid} {
+      allow get: if isValidId(dropId) && isValidId(uid);
+      allow list: if isSignedIn();
+      allow create: if isVerified()
+        && isValidId(dropId)
+        && isValidId(uid)
+        && isValidLike(incoming())
+        && (isOwner(uid) || isAdmin())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/drops/$(dropId));
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(dropId) && isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // Reports: verified users may submit valid report; only owner admin reads/updates/deletes
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().resolved == false
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/drops/$(incoming().dropId));
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().uid == existing().uid
+        && incoming().dropId == existing().dropId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['resolved']);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // Referrals: immutable one-time attribution created by verified invitee
+    match /referrals/{inviteeUid} {
+      allow get: if isSignedIn() && isValidId(inviteeUid) && (
+        isOwner(inviteeUid) || existing().inviterUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().inviterUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(inviteeUid)
+        && isOwner(inviteeUid)
+        && isValidReferral(incoming())
+        && incoming().inviteeUid == inviteeUid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/referrals/$(inviteeUid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(inviteeUid);
+    }
+
+    // Admin allowlist: owner read own doc only; never client-writable
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // Safe public site config: public read, ONLY owner admin can edit
+    match /config/app {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

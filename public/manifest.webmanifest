@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Steam Family — Verified Steam Accounts & Rewards",
+  "short_name": "Steam Family",
+  "description": "Discover Steam-verified gaming accounts, earn daily points on the Lucky Wheel, and redeem rewards on PC & mobile.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#070E19",
+  "background_color": "#070E19",
+  "categories": ["games", "entertainment", "shopping"],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

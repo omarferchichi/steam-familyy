@@ -1,0 +1,6 @@
+{
+  "name": "Steam Family",
+  "description": "Discover Steam-verified gaming accounts, spin the daily Lucky Wheel, enter giveaways, and redeem store rewards on PC and mobile with Steam Family.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
